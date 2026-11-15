@@ -7,6 +7,8 @@
 #include <QDialog>
 #include <QUrl>
 #include <QJsonObject>
+#include <QHash>
+#include <QSet>
 #include <functional>
 
 class QNetworkAccessManager;
@@ -34,14 +36,19 @@ signals:
 
 private slots:
     void search();
-    void download();
+    void loadSelected();    // double-click / Load: download to a temp folder and load
+    void saveSelected();    // Save beside video
     void editAccount();
 
 private:
     QNetworkRequest makeRequest(const QUrl &url) const;
     void login(std::function<void()> then);
-    void fetchDownloadLink(int fileId, const QString &language);
-    void saveSubtitle(const QByteArray &data, const QString &language);
+    enum class Action { Load, Save };
+    void fetchSubtitle(int fileId, const QString &language, Action action);
+    void loadTemp(int fileId);
+    void saveBesideVideo(int fileId, const QString &language);
+    void markRow(int fileId, const QString &state);
+    QString tempFolder() const;
     void setBusy(bool busy, const QString &message);
     void loadAccount();
     void saveAccount();
@@ -59,7 +66,11 @@ private:
     QTreeWidget *results = nullptr;
     QLabel *status = nullptr;
     QPushButton *searchButton = nullptr;
-    QPushButton *downloadButton = nullptr;
+    QPushButton *loadButton = nullptr;
+    QPushButton *saveButton = nullptr;
+
+    QHash<int, QString> tempFiles;   // file_id -> downloaded copy in tempFolder()
+    QSet<int> loadedIds;             // already loaded into the player
 };
 
 #endif // SUBTITLEDOWNLOADER_H

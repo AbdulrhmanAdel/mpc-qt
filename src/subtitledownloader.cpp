@@ -36,7 +36,7 @@ static constexpr char apiKeyHelpUrl[] = "https://www.opensubtitles.com/consumers
 static constexpr char builtinApiKey[] = MPCHC_OPENSUBTITLES_KEY;
 
 namespace {
-enum Column { ColLanguage, ColRelease, ColDownloads, ColMatch, ColHearingImpaired };
+enum Column { ColLanguage, ColRelease, ColDownloads, ColMatch, ColHearingImpaired, ColState };
 
 struct Result {
     QString language;
@@ -89,27 +89,33 @@ SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *p
     results->setAlternatingRowColors(true);
     results->setUniformRowHeights(true);
     results->setHeaderLabels({ tr("Language"), tr("Release"), tr("Downloads"),
-                               tr("Hash match"), tr("HI") });
+                               tr("Hash match"), tr("HI"), tr("State") });
     results->header()->setStretchLastSection(false);
     results->header()->setSectionResizeMode(ColRelease, QHeaderView::Stretch);
     results->header()->setSectionResizeMode(ColLanguage, QHeaderView::ResizeToContents);
     results->header()->setSectionResizeMode(ColDownloads, QHeaderView::ResizeToContents);
     results->header()->setSectionResizeMode(ColMatch, QHeaderView::ResizeToContents);
     results->header()->setSectionResizeMode(ColHearingImpaired, QHeaderView::ResizeToContents);
+    results->header()->setSectionResizeMode(ColState, QHeaderView::ResizeToContents);
 
     status = new QLabel(this);
     status->setTextFormat(Qt::RichText);
     status->setOpenExternalLinks(true);
     auto *accountButton = new QPushButton(tr("Account..."), this);
-    downloadButton = new QPushButton(tr("Download"), this);
-    downloadButton->setEnabled(false);
-    downloadButton->setDefault(true);
+    loadButton = new QPushButton(tr("Load"), this);
+    loadButton->setToolTip(tr("Download to a temporary folder and load it (double-click a row does the same)"));
+    loadButton->setEnabled(false);
+    loadButton->setDefault(true);
+    saveButton = new QPushButton(tr("Save beside video"), this);
+    saveButton->setToolTip(tr("Save the selected subtitle next to the video so it loads automatically next time"));
+    saveButton->setEnabled(false);
     auto *closeButton = new QPushButton(tr("Close"), this);
 
     auto *bottom = new QHBoxLayout;
     bottom->addWidget(status, 1);
     bottom->addWidget(accountButton);
-    bottom->addWidget(downloadButton);
+    bottom->addWidget(loadButton);
+    bottom->addWidget(saveButton);
     bottom->addWidget(closeButton);
 
     auto *layout = new QVBoxLayout(this);
@@ -120,12 +126,15 @@ SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *p
     connect(searchButton, &QPushButton::clicked, this, &SubtitleDownloadDialog::search);
     connect(queryEdit, &QLineEdit::returnPressed, this, &SubtitleDownloadDialog::search);
     connect(languagesEdit, &QLineEdit::returnPressed, this, &SubtitleDownloadDialog::search);
-    connect(downloadButton, &QPushButton::clicked, this, &SubtitleDownloadDialog::download);
+    connect(loadButton, &QPushButton::clicked, this, &SubtitleDownloadDialog::loadSelected);
+    connect(saveButton, &QPushButton::clicked, this, &SubtitleDownloadDialog::saveSelected);
     connect(accountButton, &QPushButton::clicked, this, &SubtitleDownloadDialog::editAccount);
     connect(closeButton, &QPushButton::clicked, this, &QDialog::reject);
-    connect(results, &QTreeWidget::itemDoubleClicked, this, &SubtitleDownloadDialog::download);
+    connect(results, &QTreeWidget::itemDoubleClicked, this, &SubtitleDownloadDialog::loadSelected);
     connect(results, &QTreeWidget::itemSelectionChanged, this, [this]() {
-        downloadButton->setEnabled(!results->selectedItems().isEmpty());
+        bool any = !results->selectedItems().isEmpty();
+        loadButton->setEnabled(any);
+        saveButton->setEnabled(any);
     });
 
     loadAccount();
@@ -286,7 +295,9 @@ QNetworkRequest SubtitleDownloadDialog::makeRequest(const QUrl &url) const
 void SubtitleDownloadDialog::setBusy(bool busy, const QString &message)
 {
     searchButton->setEnabled(!busy);
-    downloadButton->setEnabled(!busy && !results->selectedItems().isEmpty());
+    bool any = !busy && !results->selectedItems().isEmpty();
+    loadButton->setEnabled(any);
+    saveButton->setEnabled(any);
     status->setText(message.toHtmlEscaped());
     if (busy)
         setCursor(Qt::BusyCursor);
@@ -411,23 +422,53 @@ void SubtitleDownloadDialog::search()
     });
 }
 
-void SubtitleDownloadDialog::download()
+void SubtitleDownloadDialog::loadSelected()
 {
     QTreeWidgetItem *item = results->currentItem();
     if (!item)
         return;
-    fetchDownloadLink(item->data(0, Qt::UserRole).toInt(),
-                      item->data(0, Qt::UserRole + 1).toString());
+    int fileId = item->data(0, Qt::UserRole).toInt();
+    if (tempFiles.contains(fileId) && QFile::exists(tempFiles.value(fileId)))
+        loadTemp(fileId);
+    else
+        fetchSubtitle(fileId, item->data(0, Qt::UserRole + 1).toString(), Action::Load);
 }
 
-void SubtitleDownloadDialog::fetchDownloadLink(int fileId, const QString &language)
+void SubtitleDownloadDialog::saveSelected()
+{
+    QTreeWidgetItem *item = results->currentItem();
+    if (!item)
+        return;
+    int fileId = item->data(0, Qt::UserRole).toInt();
+    QString language = item->data(0, Qt::UserRole + 1).toString();
+    if (tempFiles.contains(fileId) && QFile::exists(tempFiles.value(fileId)))
+        saveBesideVideo(fileId, language);
+    else
+        fetchSubtitle(fileId, language, Action::Save);
+}
+
+QString SubtitleDownloadDialog::tempFolder() const
+{
+    return QDir::tempPath() + "/mpc-hc-subtitles";
+}
+
+void SubtitleDownloadDialog::markRow(int fileId, const QString &state)
+{
+    for (int i = 0; i < results->topLevelItemCount(); i++) {
+        QTreeWidgetItem *item = results->topLevelItem(i);
+        if (item->data(0, Qt::UserRole).toInt() == fileId)
+            item->setText(ColState, state);
+    }
+}
+
+void SubtitleDownloadDialog::fetchSubtitle(int fileId, const QString &language, Action action)
 {
     setBusy(true, tr("Requesting download..."));
     QJsonObject body { { "file_id", fileId } };
     QNetworkReply *reply = net->post(
         makeRequest(QUrl(QString("https://%1/api/v1/download").arg(baseHost))),
         QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, language]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, fileId, language, action]() {
         reply->deleteLater();
         QByteArray data = reply->readAll();
         if (reply->error() != QNetworkReply::NoError) {
@@ -447,18 +488,36 @@ void SubtitleDownloadDialog::fetchDownloadLink(int fileId, const QString &langua
         QNetworkRequest req(link);
         req.setRawHeader("User-Agent", userAgent);
         QNetworkReply *file = net->get(req);
-        connect(file, &QNetworkReply::finished, this, [this, file, language, fileName, remaining]() {
+        connect(file, &QNetworkReply::finished, this,
+                [this, file, fileId, language, action, fileName, remaining]() {
             file->deleteLater();
             QByteArray subs = file->readAll();
             if (file->error() != QNetworkReply::NoError || subs.isEmpty()) {
                 setBusy(false, tr("Download failed: %1").arg(file->errorString()));
                 return;
             }
+            // Keep it in the temp folder; it only goes beside the video on Save
             QString lang = language.isEmpty() ? QString("und") : language;
             QString suffix = QFileInfo(fileName).suffix().toLower();
             if (suffix.isEmpty())
                 suffix = "srt";
-            saveSubtitle(subs, lang + "|" + suffix);
+            QDir().mkpath(tempFolder());
+            QString temp = QString("%1/%2.%3.%4.%5").arg(tempFolder(),
+                    QFileInfo(videoFile.toLocalFile()).completeBaseName(), lang)
+                    .arg(fileId).arg(suffix);
+            QFile f(temp);
+            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)
+                    || f.write(subs) != subs.size()) {
+                setBusy(false, tr("Could not write %1").arg(temp));
+                return;
+            }
+            f.close();
+            tempFiles.insert(fileId, temp);
+
+            if (action == Action::Load)
+                loadTemp(fileId);
+            else
+                saveBesideVideo(fileId, language);
             if (remaining >= 0)
                 status->setText(status->text() + " "
                                 + tr("(%1 downloads left today)").arg(remaining));
@@ -466,17 +525,35 @@ void SubtitleDownloadDialog::fetchDownloadLink(int fileId, const QString &langua
     });
 }
 
-void SubtitleDownloadDialog::saveSubtitle(const QByteArray &data, const QString &language)
+void SubtitleDownloadDialog::loadTemp(int fileId)
 {
-    QString lang = language.section('|', 0, 0);
-    QString suffix = language.section('|', 1, 1);
+    QString temp = tempFiles.value(fileId);
+    if (!loadedIds.contains(fileId)) {
+        emit subtitleDownloaded(QUrl::fromLocalFile(temp));
+        loadedIds.insert(fileId);
+    }
+    markRow(fileId, tr("Loaded"));
+    setBusy(false, tr("Loaded %1 (not saved; use Save beside video to keep it)")
+                   .arg(QFileInfo(temp).fileName()));
+}
+
+void SubtitleDownloadDialog::saveBesideVideo(int fileId, const QString &language)
+{
+    QFile tempFile(tempFiles.value(fileId));
+    if (!tempFile.open(QIODevice::ReadOnly)) {
+        setBusy(false, tr("Could not read the downloaded subtitle."));
+        return;
+    }
+    const QByteArray data = tempFile.readAll();
+    QString lang = language.isEmpty() ? QString("und") : language;
+    QString suffix = QFileInfo(tempFile.fileName()).suffix();
     QFileInfo video(videoFile.toLocalFile());
 
     auto writeTo = [&](const QString &dir) -> QString {
         QString base = dir + "/" + video.completeBaseName() + "." + lang;
         QString path = base + "." + suffix;
         for (int n = 2; QFile::exists(path); n++) {
-            // Same subtitle downloaded before: reuse it instead of saving a copy
+            // Same subtitle saved before: reuse it instead of saving a copy
             QFile existing(path);
             if (existing.size() == data.size() && existing.open(QIODevice::ReadOnly)
                     && existing.readAll() == data)
@@ -502,6 +579,11 @@ void SubtitleDownloadDialog::saveSubtitle(const QByteArray &data, const QString 
         setBusy(false, tr("Could not save the subtitle file."));
         return;
     }
-    emit subtitleDownloaded(QUrl::fromLocalFile(path));
-    setBusy(false, tr("Loaded %1").arg(QFileInfo(path).fileName()));
+    // Saved without trying it first: load the saved copy now
+    if (!loadedIds.contains(fileId)) {
+        emit subtitleDownloaded(QUrl::fromLocalFile(path));
+        loadedIds.insert(fileId);
+    }
+    markRow(fileId, tr("Saved"));
+    setBusy(false, tr("Saved %1").arg(QFileInfo(path).fileName()));
 }
