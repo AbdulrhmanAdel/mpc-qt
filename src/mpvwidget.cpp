@@ -70,6 +70,12 @@ MpvObject::PropertyDispatchMap MpvObject::propertyDispatch = {
     HANDLE_PROP("path", filePathChanged, toString, QString()),
     HANDLE_PROP("sub-text", subTextChanged, toString, QString()),
     HANDLE_PROP("hwdec-current", hwdecCurrentChanged, toString, QString()),
+    HANDLE_PROP("video-format", videoFormatChanged, toString, QString()),
+    HANDLE_PROP("video-params/w", videoWidthChanged, toLongLong, 0ll),
+    HANDLE_PROP("video-params/h", videoHeightChanged, toLongLong, 0ll),
+    HANDLE_PROP("audio-codec-name", audioCodecNameChanged, toString, QString()),
+    HANDLE_PROP("audio-params/channel-count", audioChannelCountChanged, toLongLong, 0ll),
+    HANDLE_PROP("speed", speedChanged, toDouble, 1.0),
     HANDLE_PROP("paused-for-cache", pausedForCacheChanged, toString, QString()),
     HANDLE_PROP("cache-buffering-state", bufferStateChanged, toLongLong, 0ll)
 };
@@ -186,6 +192,12 @@ MpvObject::MpvObject(QObject *owner, const QString &clientName) : QObject(owner)
         { "path", 0, MPV_FORMAT_STRING },
         { "sub-text", 0, MPV_FORMAT_STRING },
         { "hwdec-current", 0, MPV_FORMAT_STRING },
+        { "video-format", 0, MPV_FORMAT_STRING },
+        { "video-params/w", 0, MPV_FORMAT_INT64 },
+        { "video-params/h", 0, MPV_FORMAT_INT64 },
+        { "audio-codec-name", 0, MPV_FORMAT_STRING },
+        { "audio-params/channel-count", 0, MPV_FORMAT_INT64 },
+        { "speed", 0, MPV_FORMAT_DOUBLE },
         { "volume", 0, MPV_FORMAT_INT64 }
     };
     QSet<QString> throttled = {

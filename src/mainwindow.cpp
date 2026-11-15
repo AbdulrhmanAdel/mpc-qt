@@ -888,6 +888,61 @@ void MainWindow::setupMpvObject()
             this, &MainWindow::setNoVideoSize);
     connect(mpvObject_, &MpvObject::subTextChanged,
             this, &MainWindow::setSubtitleText);
+    // MPC-HC style status details
+    connect(mpvObject_, &MpvObject::hwdecCurrentChanged, this, [this](QString v) {
+        statusHwdec = v; updateStatusText(); });
+    connect(mpvObject_, &MpvObject::videoFormatChanged, this, [this](QString v) {
+        statusVideoCodec = v; updateStatusText(); });
+    connect(mpvObject_, &MpvObject::videoWidthChanged, this, [this](int64_t v) {
+        statusWidth = v; updateStatusText(); });
+    connect(mpvObject_, &MpvObject::videoHeightChanged, this, [this](int64_t v) {
+        statusHeight = v; updateStatusText(); });
+    connect(mpvObject_, &MpvObject::audioCodecNameChanged, this, [this](QString v) {
+        statusAudioCodec = v; updateStatusText(); });
+    connect(mpvObject_, &MpvObject::audioChannelCountChanged, this, [this](int64_t v) {
+        statusChannels = v; updateStatusText(); });
+    connect(mpvObject_, &MpvObject::speedChanged, this, [this](double v) {
+        statusSpeed = v; updateStatusText(); });
+}
+
+void MainWindow::updateStatusText()
+{
+    // "Playing [HW] [HEVC 1280x544] [AAC 2.0]", plus "[1.25x]" off normal speed
+    QString text = statusState;
+    bool active = statusState == tr("Playing") || statusState == tr("Paused");
+    if (active) {
+        auto codecName = [](QString c) {
+            static const QMap<QString, QString> names {
+                { "h264", "H264" }, { "hevc", "HEVC" }, { "av1", "AV1" }, { "vp9", "VP9" },
+                { "mpeg2video", "MPEG2" }, { "mpeg4", "MPEG4" }, { "aac", "AAC" },
+                { "ac3", "AC3" }, { "eac3", "E-AC3" }, { "dts", "DTS" }, { "truehd", "TrueHD" },
+                { "opus", "Opus" }, { "vorbis", "Vorbis" }, { "flac", "FLAC" }, { "mp3", "MP3" },
+                { "mp3float", "MP3" }, { "pcm_s16le", "PCM" }, { "pcm_s24le", "PCM" } };
+            QString key = c.toLower();
+            return names.value(key, c.toUpper());
+        };
+        if (!statusHwdec.isEmpty() && statusHwdec != "no")
+            text += " [HW]";
+        if (!statusVideoCodec.isEmpty() && statusWidth > 0 && statusHeight > 0)
+            text += QString(" [%1 %2x%3]").arg(codecName(statusVideoCodec))
+                                          .arg(statusWidth).arg(statusHeight);
+        if (!statusAudioCodec.isEmpty()) {
+            QString layout;
+            switch (statusChannels) {
+            case 0: break;
+            case 1: layout = " 1.0"; break;
+            case 2: layout = " 2.0"; break;
+            case 3: layout = " 2.1"; break;
+            case 6: layout = " 5.1"; break;
+            case 8: layout = " 7.1"; break;
+            default: layout = QString(" %1ch").arg(statusChannels);
+            }
+            text += QString(" [%1%2]").arg(codecName(statusAudioCodec), layout);
+        }
+        if (statusSpeed > 0 && qAbs(statusSpeed - 1.0) > 0.001)
+            text += QString(" [%1x]").arg(statusSpeed, 0, 'g', 3);
+    }
+    ui->status->setText(text);
 }
 
 void MainWindow::setupMpvWidget(Helpers::MpvWidgetType widgetType)
@@ -2254,30 +2309,31 @@ void MainWindow::setPlaybackState(PlaybackManager::PlaybackState state, bool isP
     // Update the UI
     switch (state) {
     case PlaybackManager::StoppedState:
-        ui->status->setText(tr("Stopped"));
+        statusState = (tr("Stopped"));
         break;
     case PlaybackManager::PlayingState:
         if (isPlaybackPaused)
-            ui->status->setText(tr("Paused"));
+            statusState = (tr("Paused"));
         else
-            ui->status->setText(tr("Playing"));
+            statusState = (tr("Playing"));
         break;
     case PlaybackManager::LoadingState:
-        ui->status->setText(tr("Loading"));
+        statusState = (tr("Loading"));
         break;
     case PlaybackManager::BufferingState:
-        ui->status->setText(tr("Buffering (%1%)").arg(bufferFillState));
+        statusState = (tr("Buffering (%1%)").arg(bufferFillState));
         break;
     case PlaybackManager::SeekingState:
-        ui->status->setText(tr("Seeking"));
+        statusState = (tr("Seeking"));
         break;
     case PlaybackManager::WaitingState:
-        ui->status->setText(tr("Loading"));
+        statusState = (tr("Loading"));
         break;
     case PlaybackManager::ErrorState:
-        ui->status->setText(tr("Error"));
+        statusState = tr("Error");
         break;
     }
+    updateStatusText();
     isPlaying = state != PlaybackManager::StoppedState &&
                 state != PlaybackManager::ErrorState;
     isPaused = isPlaybackPaused;

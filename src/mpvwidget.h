@@ -161,6 +161,13 @@ signals:
     void filePathChanged(QString path);
     void subTextChanged(QString subText);
     void hwdecCurrentChanged(QString hwdecCurrent);
+    // MPC-HC style status bar: "Playing [HW] [HEVC 1280x544] [AAC 2.0]"
+    void videoFormatChanged(QString format);
+    void videoWidthChanged(int64_t width);
+    void videoHeightChanged(int64_t height);
+    void audioCodecNameChanged(QString codec);
+    void audioChannelCountChanged(int64_t channels);
+    void speedChanged(double speed);
     void pausedForCacheChanged(QString paused);
     void bufferStateChanged(int64_t percentage);
     void playlistChanged(QVariantList playlist);

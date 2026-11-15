@@ -529,6 +529,12 @@ private:
     QSystemTrayIcon *trayIcon = nullptr;
     QActionGroup* audioTracksGroup = nullptr;
     QActionGroup* videoTracksGroup = nullptr;
+    // MPC-HC style status bar details
+    QString statusState;
+    QString statusHwdec, statusVideoCodec, statusAudioCodec;
+    int64_t statusWidth = 0, statusHeight = 0, statusChannels = 0;
+    double statusSpeed = 1.0;
+    void updateStatusText();
     QAction *actionSubsOverrideStyle = nullptr;
     QAction *actionSubsDefaultStyle = nullptr;
     QActionGroup* subtitleTracksGroup = nullptr;
