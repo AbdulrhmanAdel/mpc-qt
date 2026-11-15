@@ -64,6 +64,12 @@ QString TrackData::formatted(const QString &nowPlayingTitle)
 {
     QString output;
     output.append(QString("%1: ").arg(trackId));
+    // Like MPC-HC: subtitles loaded from a file are listed by their file name
+    if (type == "sub" && isExternal && !externalFilename.isEmpty()) {
+        QString name = QFileInfo(externalFilename).fileName();
+        if (!name.isEmpty())
+            return output + name;
+    }
     if (!lang.isEmpty()) {
         QLocale locale = QLocale(lang);
         QString langName = QLocale::languageToString(locale.language());
