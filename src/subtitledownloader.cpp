@@ -62,6 +62,8 @@ QString replyError(QNetworkReply *reply, const QByteArray &body)
 }
 }
 
+QHash<QString, QSet<int>> SubtitleDownloadDialog::sessionLoaded;
+
 SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *parent)
     : QDialog(parent), videoFile(videoFile)
 {
@@ -139,6 +141,7 @@ SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *p
 
     loadAccount();
     QString localPath = videoFile.toLocalFile();
+    loadedIds = sessionLoaded.value(localPath);
     videoHash = movieHash(localPath);
     queryEdit->setText(cleanQuery(QFileInfo(localPath).completeBaseName()));
 
@@ -415,6 +418,7 @@ void SubtitleDownloadDialog::search()
             item->setData(0, Qt::UserRole, r.fileId);
             item->setData(0, Qt::UserRole + 1, r.language);
         }
+        restoreStates();
         if (results->topLevelItemCount() > 0)
             results->setCurrentItem(results->topLevelItem(0));
         setBusy(false, found.isEmpty() ? tr("No subtitles found.")
@@ -450,6 +454,60 @@ void SubtitleDownloadDialog::saveSelected()
 QString SubtitleDownloadDialog::tempFolder() const
 {
     return QDir::tempPath() + "/mpc-hc-subtitles";
+}
+
+void SubtitleDownloadDialog::restoreStates()
+{
+    QFileInfo video(videoFile.toLocalFile());
+    const QString base = video.completeBaseName() + ".";
+
+    // Temp copies are named <video>.<lang>.<file_id>.<ext>
+    QDir temp(tempFolder());
+    const QStringList tempNames = temp.entryList(QDir::Files);
+    QHash<int, QString> found;
+    for (const QString &name : tempNames) {
+        if (!name.startsWith(base))
+            continue;
+        QStringList parts = name.mid(base.size()).split('.');
+        bool ok = false;
+        int id = parts.size() >= 3 ? parts.at(parts.size() - 2).toInt(&ok) : 0;
+        if (ok)
+            found.insert(id, temp.absoluteFilePath(name));
+    }
+
+    // Copies saved next to the video (or in the fallback folder)
+    QStringList savedPaths;
+    for (const QString &dir : { video.absolutePath(), Storage::fetchConfigPath() + "/subtitles" }) {
+        QDir d(dir);
+        for (const QString &name : d.entryList(QDir::Files))
+            if (name.startsWith(base) && name != video.fileName())
+                savedPaths << d.absoluteFilePath(name);
+    }
+    auto isSaved = [&savedPaths](const QString &tempPath) {
+        QFile t(tempPath);
+        if (!t.open(QIODevice::ReadOnly))
+            return false;
+        const QByteArray data = t.readAll();
+        for (const QString &p : savedPaths) {
+            QFile f(p);
+            if (f.size() == data.size() && f.open(QIODevice::ReadOnly) && f.readAll() == data)
+                return true;
+        }
+        return false;
+    };
+
+    for (int i = 0; i < results->topLevelItemCount(); i++) {
+        int id = results->topLevelItem(i)->data(0, Qt::UserRole).toInt();
+        if (!found.contains(id))
+            continue;
+        tempFiles.insert(id, found.value(id));
+        if (isSaved(found.value(id)))
+            markRow(id, tr("Saved"));
+        else if (loadedIds.contains(id))
+            markRow(id, tr("Loaded"));
+        else
+            markRow(id, tr("Downloaded"));
+    }
 }
 
 void SubtitleDownloadDialog::markRow(int fileId, const QString &state)
@@ -531,6 +589,7 @@ void SubtitleDownloadDialog::loadTemp(int fileId)
     if (!loadedIds.contains(fileId)) {
         emit subtitleDownloaded(QUrl::fromLocalFile(temp));
         loadedIds.insert(fileId);
+        sessionLoaded[videoFile.toLocalFile()].insert(fileId);
     }
     markRow(fileId, tr("Loaded"));
     setBusy(false, tr("Loaded %1 (not saved; use Save beside video to keep it)")
@@ -583,6 +642,7 @@ void SubtitleDownloadDialog::saveBesideVideo(int fileId, const QString &language
     if (!loadedIds.contains(fileId)) {
         emit subtitleDownloaded(QUrl::fromLocalFile(path));
         loadedIds.insert(fileId);
+        sessionLoaded[videoFile.toLocalFile()].insert(fileId);
     }
     markRow(fileId, tr("Saved"));
     setBusy(false, tr("Saved %1").arg(QFileInfo(path).fileName()));

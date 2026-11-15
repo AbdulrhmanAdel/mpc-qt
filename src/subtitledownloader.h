@@ -48,6 +48,7 @@ private:
     void loadTemp(int fileId);
     void saveBesideVideo(int fileId, const QString &language);
     void markRow(int fileId, const QString &state);
+    void restoreStates();   // Downloaded / Saved / Loaded after reopening the dialog
     QString tempFolder() const;
     void setBusy(bool busy, const QString &message);
     void loadAccount();
@@ -70,7 +71,8 @@ private:
     QPushButton *saveButton = nullptr;
 
     QHash<int, QString> tempFiles;   // file_id -> downloaded copy in tempFolder()
-    QSet<int> loadedIds;             // already loaded into the player
+    QSet<int> loadedIds;             // already loaded into the player (this session)
+    static QHash<QString, QSet<int>> sessionLoaded;   // video path -> loaded file ids
 };
 
 #endif // SUBTITLEDOWNLOADER_H

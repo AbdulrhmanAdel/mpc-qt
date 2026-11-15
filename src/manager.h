@@ -40,6 +40,7 @@ public:
     bool isForced = false;
     bool isDefault = false;
     bool isImage = false;
+    QString externalFilename;
     QString formatted(const QString &nowPlayingTitle);
 };
 
@@ -281,6 +282,8 @@ private:
     bool audioTrackIsUserSelected = false;
     int64_t subtitleTrackSelected = -1;
     bool subtitleTrackIsUserSelected = false;
+    // A subtitle file the user just loaded: selected once it shows up in the track list
+    QString pendingSubtitleFile;
     int64_t subtitleTrackActive = 0;
     bool subtitleEnabled = true;
     bool subtitlesIgnoreEmbedded = false;

@@ -38,6 +38,8 @@ TrackData TrackData::fromMap(const QVariantMap &map)
         if (metadata.contains("BPS"))
             td.bitrate = metadata["BPS"].toInt();
     }
+    if (map.contains("external-filename"))
+        td.externalFilename = map["external-filename"].toString();
     if (map.contains("lang"))
         td.lang = map["lang"].toString();
     if (map.contains("title"))
@@ -288,6 +290,9 @@ void PlaybackManager::loadSubtitle(QUrl with)
 {
     QString f = with.isLocalFile() ? with.toLocalFile()
                                    : QUrl::fromPercentEncoding(with.toEncoded());
+    // The track list refresh re-runs the automatic track choice, which would
+    // switch back to the first external subtitle: remember this one instead
+    pendingSubtitleFile = f;
     mpvObject_->addSubFile(f);
 }
 
@@ -1192,6 +1197,17 @@ void PlaybackManager::mpvw_tracksChanged(QVariantList tracks)
     emit audioTracksAvailable(audioList);
     emit subtitleTracksAvailable(subtitleList);
 
+    if (!pendingSubtitleFile.isEmpty()) {
+        for (auto it = subtitleListData.constBegin(); it != subtitleListData.constEnd(); it++) {
+            if (it.value().isExternal && it.value().externalFilename == pendingSubtitleFile) {
+                Logger::log(logModule, "loaded subtitle selected: " + QString::number(it.key()));
+                subtitleTrackSelected = it.key();
+                subtitleTrackIsUserSelected = true;
+                pendingSubtitleFile.clear();
+                break;
+            }
+        }
+    }
     selectDesiredTracks();
 
     emit hasNoVideo(videoList.empty());
