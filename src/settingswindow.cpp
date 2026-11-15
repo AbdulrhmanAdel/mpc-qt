@@ -1077,10 +1077,11 @@ void SettingsWindow::sendSignals()
             }
         }
     }
-    // MPC-HC "Override Default Style": force the default style onto every
-    // subtitle, ASS/SSA included, instead of switching ASS rendering off
+    // "Override Default Style": every subtitle, ASS/SSA included, is drawn
+    // only with the Default Style; styles, sizes and tags in the file are
+    // ignored ("strip"), so all subtitles look the same as an SRT would
     emit option("sub-ass", true);
-    emit option("sub-ass-override", WIDGET_LOOKUP(ui->subsAssoverride).toBool() ? "force" : "scale");
+    emit option("sub-ass-override", WIDGET_LOOKUP(ui->subsAssoverride).toBool() ? "strip" : "scale");
     emit subtitleStyleOverride(WIDGET_LOOKUP(ui->subsAssoverride).toBool());
     emit option("sub-margin-x", WIDGET_LOOKUP(ui->subsMarginX).toInt());
     emit option("sub-margin-y", WIDGET_LOOKUP(ui->subsMarginY).toInt());
@@ -1203,7 +1204,7 @@ void SettingsWindow::setSubtitleStyleOverride(bool on)
 {
     WIDGET_LOOKUP(ui->subsAssoverride).setValue(on);
     ui->subsAssoverride->setChecked(on);
-    emit option("sub-ass-override", on ? "force" : "scale");
+    emit option("sub-ass-override", on ? "strip" : "scale");
     emit subtitleStyleOverride(on);
     emit settingsData(acceptedSettings.toVMap(), false);
 }

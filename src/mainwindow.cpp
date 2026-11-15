@@ -43,7 +43,7 @@ MainWindow::MainWindow(QWidget *parent) :
     // MPC-HC style subtitle menu items (kept across subtitle menu rebuilds)
     actionSubsOverrideStyle = new QAction(tr("Override Default Style"), this);
     actionSubsOverrideStyle->setCheckable(true);
-    actionSubsOverrideStyle->setToolTip(tr("Use the default subtitle style for all subtitles"));
+    actionSubsOverrideStyle->setToolTip(tr("Draw every subtitle with the Default Style, ignoring the file\'s own styles"));
     connect(actionSubsOverrideStyle, &QAction::toggled,
             this, &MainWindow::subtitleStyleOverrideToggled);
     actionSubsDefaultStyle = new QAction(tr("Default Style..."), this);

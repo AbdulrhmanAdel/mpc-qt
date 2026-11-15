@@ -6799,7 +6799,7 @@ media file played</string>
            <item>
             <widget class="QCheckBox" name="subsAssoverride">
              <property name="text">
-              <string>Override all subtitle styles with this default style (ASS/SSA included)</string>
+              <string>Use this style for ALL subtitles, ignoring the styles in the file (ASS/SSA included)</string>
              </property>
             </widget>
            </item>
