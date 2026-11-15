@@ -71,6 +71,7 @@ private:
     QPushButton *saveButton = nullptr;
 
     QHash<int, QString> tempFiles;   // file_id -> downloaded copy in tempFolder()
+    bool fallbackTried = false;      // retried with the cleaned-up title
     QSet<int> loadedIds;             // already loaded into the player (this session)
     static QHash<QString, QSet<int>> sessionLoaded;   // video path -> loaded file ids
 };

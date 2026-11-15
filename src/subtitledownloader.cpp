@@ -36,17 +36,149 @@ static constexpr char apiKeyHelpUrl[] = "https://www.opensubtitles.com/consumers
 static constexpr char builtinApiKey[] = MPCHC_OPENSUBTITLES_KEY;
 
 namespace {
-enum Column { ColLanguage, ColRelease, ColDownloads, ColMatch, ColHearingImpaired, ColState };
+enum Column { ColLanguage, ColRelease, ColScore, ColDownloads, ColMatch, ColHearingImpaired, ColState };
 
 struct Result {
     QString language;
     QString release;
     QString fileName;
+    QString movieName;     // feature_details/movie_name
+    int year = -1, season = -1, episode = -1;   // feature_details
     int fileId = 0;
     int downloads = 0;
     bool hashMatch = false;
     bool hearingImpaired = false;
+    int langRank = 0;      // position in the user's language list (ar,en -> ar first)
+    int score = 0;         // MPC-HC style match score against the video file name
 };
+
+// ---------------------------------------------------------------------------
+// Port of MPC-HC's subtitle ranking (src/mpc-hc/SubtitlesProviders.cpp):
+// the video and subtitle file names are split into title / year / SxxEyy /
+// resolution / format / codecs / release group, and compared field by field.
+#define DEAD "[-\\[('*:;.,_ /!@#$%?)\\]]"
+#define TAG(expr) "(?<![^-\\[('*:;.,_ /!@#$%?)\\]])(" expr ")(?![^-\\[('*:;.,_ /!@#$%?)\\]])"
+
+struct NameInfo {
+    QString title, title2, resolution, format, audioCodec, videoCodec, releaseGroup;
+    int year = -1, season = -1, episode = -1;
+};
+
+QString normalizeTitle(QString t)
+{
+    // MPC-HC NormalizeString: drop " and ", turn !?&: into spaces, remove '
+    static const QRegularExpression dead(DEAD "+");
+    t = t.replace(dead, " ").toLower();
+    t.replace(QRegularExpression(" and "), " ");
+    t.replace(QRegularExpression(" *[!?&:] *"), " ");
+    t.remove('\'');
+    return t.simplified();
+}
+
+QString normalizeTag(QString t)
+{
+    return t.toLower().remove(QRegularExpression("[-._ ]"));
+}
+
+NameInfo parseName(QString name)
+{
+    static const QRegularExpression ext("\\.(srt|ass|ssa|sub|idx|vtt|smi|txt)$",
+                                        QRegularExpression::CaseInsensitiveOption);
+    name.remove(ext);
+    const auto ci = QRegularExpression::CaseInsensitiveOption;
+    static const QRegularExpression reYear(TAG("(?:19|20)\\d{2}"), ci);
+    static const QRegularExpression reSE(TAG("S(\\d{1,2})E(\\d{1,3})|(\\d{1,2})x(\\d{1,3})"), ci);
+    static const QRegularExpression reRes(TAG("(?:360|480|576|720|1080|2160)[pi]?"), ci);
+    static const QRegularExpression reFormat(TAG(
+        "HD-?Rip|HD-?DVD(?:-?Rip)?|HD-?TV|PD-?TV|DVTV|DVB(?:-?Rip)?|TV-?Rip|B[DR]Rip|Blu-?Ray"
+        "|DVD-?(?:Rip|ivX)?|VIDEO-TS|DVD-?SCR|SCREENER|WEB-?DL|WEB-?Rip|VHS|CAM|TS"), ci);
+    static const QRegularExpression reAudio(TAG("AC3|DTS(?:[-._ ]?ES)?|He-AAC|AAC-He|AAC"), ci);
+    static const QRegularExpression reVideo(TAG("XviD|DivX|DVDivX|[hx][-._ ]?26[45]|HEVC|AV1|Rv10|Mpeg2"), ci);
+    static const QRegularExpression reWord("[^-\\[('*:;.,_ /!@#$%?)\\]]+");
+
+    NameInfo info;
+    int titleEnd = int(name.size());
+    int afterIdEnd = -1;   // end of year/SxxEyy, where title2 may start
+    int firstTag = int(name.size());
+    int lastTagEnd = -1;
+
+    QRegularExpressionMatch m = reSE.match(name);
+    if (m.hasMatch()) {
+        info.season = (m.captured(2).isEmpty() ? m.captured(4) : m.captured(2)).toInt();
+        info.episode = (m.captured(3).isEmpty() ? m.captured(5) : m.captured(3)).toInt();
+        titleEnd = qMin(titleEnd, int(m.capturedStart(1)));
+        afterIdEnd = qMax(afterIdEnd, int(m.capturedEnd(1)));
+    }
+    // a year at the very start is part of the title (e.g. "2012.2009.720p")
+    QRegularExpressionMatchIterator years = reYear.globalMatch(name);
+    while (years.hasNext()) {
+        QRegularExpressionMatch y = years.next();
+        if (y.capturedStart(1) == 0)
+            continue;
+        info.year = y.captured(1).toInt();
+        titleEnd = qMin(titleEnd, int(y.capturedStart(1)));
+        afterIdEnd = qMax(afterIdEnd, int(y.capturedEnd(1)));
+        break;
+    }
+    auto tag = [&](const QRegularExpression &re, QString &out) {
+        QRegularExpressionMatch t = re.match(name);
+        if (!t.hasMatch())
+            return;
+        out = normalizeTag(t.captured(1));
+        firstTag = qMin(firstTag, int(t.capturedStart(1)));
+        lastTagEnd = qMax(lastTagEnd, int(t.capturedEnd(1)));
+    };
+    tag(reRes, info.resolution);
+    tag(reFormat, info.format);
+    tag(reAudio, info.audioCodec);
+    tag(reVideo, info.videoCodec);
+
+    titleEnd = qMin(titleEnd, firstTag);
+    info.title = normalizeTitle(name.left(titleEnd));
+    if (afterIdEnd >= 0 && firstTag > afterIdEnd)
+        info.title2 = normalizeTitle(name.mid(afterIdEnd, firstTag - afterIdEnd));
+    // release group: the word right after the run of tags (usually "-GROUP")
+    if (lastTagEnd >= 0) {
+        QRegularExpressionMatchIterator words = reWord.globalMatch(name, lastTagEnd);
+        static const QRegularExpression ignore(
+            "^(?:\\d{1,2}bit|\\d(?:\\.\\d)?ch|5\\.1|ddp?5|atmos|hdr|10bit|proper|repack|extended|"
+            "remastered|internal|limited|uncut|unrated|dual|multi|esubs?|nf|amzn|dsnp|hmax|atvp)$",
+            QRegularExpression::CaseInsensitiveOption);
+        while (words.hasNext()) {
+            QString w = words.next().captured(0);
+            if (reRes.match(w).hasMatch() || reFormat.match(w).hasMatch()
+                    || reAudio.match(w).hasMatch() || reVideo.match(w).hasMatch()
+                    || ignore.match(w).hasMatch())
+                continue;
+            info.releaseGroup = w.toLower();
+            break;
+        }
+    }
+    return info;
+}
+
+int mpcScore(const NameInfo &video, const NameInfo &sub, const QString &movieName)
+{
+    auto same = [](const QString &a, const QString &b) { return !a.isEmpty() && a == b; };
+    int score = 0;
+    QString featureTitle = normalizeTitle(movieName);
+    if (!video.title.isEmpty() && (video.title == sub.title || video.title == featureTitle))
+        score += 3;
+    else if (!video.title.isEmpty() || !featureTitle.isEmpty())
+        score -= 3;
+    score += (video.year != -1 && video.year == sub.year) ? 1 : 0;
+    score += (video.season != -1 && video.season == sub.season) ? 2 : video.season > 0 ? -2 : 0;
+    score += (video.episode != -1 && video.episode == sub.episode) ? 2 : video.episode > 0 ? -2 : 0;
+    score += same(video.title2, sub.title2) ? 2 : 0;
+    score += same(video.resolution, sub.resolution) ? 1 : 0;
+    score += same(video.format, sub.format) ? 1 : 0;
+    score += same(video.audioCodec, sub.audioCodec) ? 1 : 0;
+    score += same(video.videoCodec, sub.videoCodec) ? 1 : 0;
+    score += same(video.releaseGroup, sub.releaseGroup) ? 1 : 0;
+    return score;
+}
+#undef TAG
+#undef DEAD
 
 // Server message from a JSON error body, or Qt's description.
 QString replyError(QNetworkReply *reply, const QByteArray &body)
@@ -90,11 +222,12 @@ SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *p
     results->setRootIsDecorated(false);
     results->setAlternatingRowColors(true);
     results->setUniformRowHeights(true);
-    results->setHeaderLabels({ tr("Language"), tr("Release"), tr("Downloads"),
+    results->setHeaderLabels({ tr("Language"), tr("Release"), tr("Score"), tr("Downloads"),
                                tr("Hash match"), tr("HI"), tr("State") });
     results->header()->setStretchLastSection(false);
     results->header()->setSectionResizeMode(ColRelease, QHeaderView::Stretch);
     results->header()->setSectionResizeMode(ColLanguage, QHeaderView::ResizeToContents);
+    results->header()->setSectionResizeMode(ColScore, QHeaderView::ResizeToContents);
     results->header()->setSectionResizeMode(ColDownloads, QHeaderView::ResizeToContents);
     results->header()->setSectionResizeMode(ColMatch, QHeaderView::ResizeToContents);
     results->header()->setSectionResizeMode(ColHearingImpaired, QHeaderView::ResizeToContents);
@@ -143,7 +276,9 @@ SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *p
     QString localPath = videoFile.toLocalFile();
     loadedIds = sessionLoaded.value(localPath);
     videoHash = movieHash(localPath);
-    queryEdit->setText(cleanQuery(QFileInfo(localPath).completeBaseName()));
+    // Like MPC-HC: search with the full file name (OpenSubtitles matches release
+    // names itself); the cleaned-up title is used as a fallback when nothing is found
+    queryEdit->setText(QFileInfo(localPath).completeBaseName());
 
     if (apiKey.isEmpty()) {
         status->setText(tr("Set your free OpenSubtitles API key with <b>Account...</b> "
@@ -351,6 +486,7 @@ void SubtitleDownloadDialog::search()
     QStringList langs = languagesEdit->text().toLower()
             .split(QRegularExpression("[ ,;]+"), Qt::SkipEmptyParts);
     langs.removeDuplicates();
+    const QStringList langOrder = langs;   // the user's preference order
     langs.sort();
     QString query = queryEdit->text().trimmed().toLower();
 
@@ -372,7 +508,7 @@ void SubtitleDownloadDialog::search()
     results->clear();
     setBusy(true, tr("Searching..."));
     QNetworkReply *reply = net->get(makeRequest(url));
-    connect(reply, &QNetworkReply::finished, this, [this, reply]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, langOrder, query]() {
         reply->deleteLater();
         QByteArray data = reply->readAll();
         if (reply->error() != QNetworkReply::NoError) {
@@ -396,14 +532,46 @@ void SubtitleDownloadDialog::search()
             r.downloads = a.value("download_count").toInt();
             r.hashMatch = a.value("moviehash_match").toBool();
             r.hearingImpaired = a.value("hearing_impaired").toBool();
+            QJsonObject feature = a.value("feature_details").toObject();
+            r.movieName = feature.value("movie_name").toString();
+            r.year = feature.value("year").toInt(-1);
+            r.season = feature.value("season_number").toInt(-1);
+            r.episode = feature.value("episode_number").toInt(-1);
             if (r.release.isEmpty())
                 r.release = r.fileName;
             found << r;
         }
+        if (found.isEmpty() && !fallbackTried) {
+            // MPC-HC also retries when the file-name search finds nothing
+            fallbackTried = true;
+            QString clean = cleanQuery(QFileInfo(videoFile.toLocalFile()).completeBaseName());
+            if (!clean.isEmpty() && clean.toLower() != query) {
+                queryEdit->setText(clean);
+                setBusy(false, QString());
+                search();
+                return;
+            }
+        }
+
+        // MPC-HC order: language priority, then non-hearing-impaired first, then
+        // its match score; equal entries keep the order OpenSubtitles returned
+        const NameInfo video = parseName(QFileInfo(videoFile.toLocalFile()).completeBaseName());
+        for (Result &r : found) {
+            int rank = langOrder.indexOf(r.language.toLower());
+            r.langRank = rank < 0 ? int(langOrder.size()) : rank;
+            NameInfo sub = parseName(r.fileName.isEmpty() ? r.release : r.fileName);
+            // feature details win over what the file name says (as in MPC-HC)
+            if (r.year > 0) sub.year = r.year;
+            if (r.season > 0) sub.season = r.season;
+            if (r.episode > 0) sub.episode = r.episode;
+            r.score = mpcScore(video, sub, r.movieName);
+        }
         std::stable_sort(found.begin(), found.end(), [](const Result &x, const Result &y) {
-            if (x.hashMatch != y.hashMatch)
-                return x.hashMatch;
-            return x.downloads > y.downloads;
+            if (x.langRank != y.langRank)
+                return x.langRank < y.langRank;
+            if (x.hearingImpaired != y.hearingImpaired)
+                return !x.hearingImpaired;
+            return x.score > y.score;
         });
 
         for (const Result &r : std::as_const(found)) {
@@ -411,6 +579,10 @@ void SubtitleDownloadDialog::search()
             item->setText(ColLanguage, r.language.toUpper());
             item->setText(ColRelease, r.release);
             item->setToolTip(ColRelease, r.fileName);
+            item->setText(ColScore, QString::number(r.score));
+            item->setTextAlignment(ColScore, Qt::AlignRight | Qt::AlignVCenter);
+            item->setToolTip(ColScore, tr("MPC-HC match score: title, year, season/episode, "
+                                          "resolution, source, codecs and release group"));
             item->setText(ColDownloads, QString::number(r.downloads));
             item->setTextAlignment(ColDownloads, Qt::AlignRight | Qt::AlignVCenter);
             item->setText(ColMatch, r.hashMatch ? tr("Yes") : QString());
