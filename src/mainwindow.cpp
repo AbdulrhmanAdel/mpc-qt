@@ -40,6 +40,15 @@ MainWindow::MainWindow(QWidget *parent) :
     ui->setupUi(this);
     Logger::log(logModule, "finished creating ui");
     setupMenu();
+    // MPC-HC style subtitle menu items (kept across subtitle menu rebuilds)
+    actionSubsOverrideStyle = new QAction(tr("Override Default Style"), this);
+    actionSubsOverrideStyle->setCheckable(true);
+    actionSubsOverrideStyle->setToolTip(tr("Use the default subtitle style for all subtitles"));
+    connect(actionSubsOverrideStyle, &QAction::toggled,
+            this, &MainWindow::subtitleStyleOverrideToggled);
+    actionSubsDefaultStyle = new QAction(tr("Default Style..."), this);
+    connect(actionSubsDefaultStyle, &QAction::triggered,
+            this, &MainWindow::subtitleDefaultStyleRequested);
     setupContextMenu();
     setupTrayIcon();
     setupActionGroups();
@@ -2398,6 +2407,12 @@ void MainWindow::setVideoTracks(QList<Track> tracks)
     updateOnTop();
 }
 
+void MainWindow::setSubtitleStyleOverride(bool on)
+{
+    QSignalBlocker block(actionSubsOverrideStyle);
+    actionSubsOverrideStyle->setChecked(on);
+}
+
 void MainWindow::setSubtitleTracks(QList<Track > tracks)
 {
     ui->menuPlaySubtitles->clear();
@@ -2441,6 +2456,9 @@ void MainWindow::setSubtitleTracks(QList<Track > tracks)
     ui->menuPlaySubtitles->addAction(ui->actionPlaySubtitlesReloadFile);
     ui->menuPlaySubtitles->addMenu(ui->menuPlaySubtitlesDelay);
     ui->menuPlaySubtitles->addMenu(ui->menuPlaySubtitlesMove);
+    ui->menuPlaySubtitles->addSeparator();
+    ui->menuPlaySubtitles->addAction(actionSubsOverrideStyle);
+    ui->menuPlaySubtitles->addAction(actionSubsDefaultStyle);
     subtitleTracksGroup->actions().constFirst()->setChecked(true);
 }
 

@@ -134,6 +134,8 @@ private:
     QPixmap renderPixmapFromSvg(const QString &path) const;
 
 signals:
+    void subtitleStyleOverrideToggled(bool on);
+    void subtitleDefaultStyleRequested();
     void instanceShouldQuit();
     void fileOpened(QUrl what, QUrl subs);
     void severalFilesOpened(QList<QUrl> what, bool important = false);
@@ -197,6 +199,7 @@ signals:
     void videoFilter(QString filter, QString options, bool add);
 
 public slots:
+    void setSubtitleStyleOverride(bool on);
     void httpQuickOpenFile();
     void httpOpenFileUrl();
     void httpSaveImage();
@@ -526,6 +529,8 @@ private:
     QSystemTrayIcon *trayIcon = nullptr;
     QActionGroup* audioTracksGroup = nullptr;
     QActionGroup* videoTracksGroup = nullptr;
+    QAction *actionSubsOverrideStyle = nullptr;
+    QAction *actionSubsDefaultStyle = nullptr;
     QActionGroup* subtitleTracksGroup = nullptr;
     QAction * escShortcutActionBackup = nullptr;
     QMenu *subsMenu = nullptr;

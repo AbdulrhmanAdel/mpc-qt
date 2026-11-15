@@ -1077,7 +1077,11 @@ void SettingsWindow::sendSignals()
             }
         }
     }
-    emit option("sub-ass", !WIDGET_LOOKUP(ui->subsAssoverride).toBool());
+    // MPC-HC "Override Default Style": force the default style onto every
+    // subtitle, ASS/SSA included, instead of switching ASS rendering off
+    emit option("sub-ass", true);
+    emit option("sub-ass-override", WIDGET_LOOKUP(ui->subsAssoverride).toBool() ? "force" : "scale");
+    emit subtitleStyleOverride(WIDGET_LOOKUP(ui->subsAssoverride).toBool());
     emit option("sub-margin-x", WIDGET_LOOKUP(ui->subsMarginX).toInt());
     emit option("sub-margin-y", WIDGET_LOOKUP(ui->subsMarginY).toInt());
     emit option("sub-use-margins", !WIDGET_LOOKUP(ui->subsRelativeToVideoFrame).toBool());
@@ -1193,6 +1197,35 @@ void SettingsWindow::setFreestanding(bool freestanding)
     ui->playerHistoryBox->setEnabled(yes);
     ui->webTcpIpBox->setEnabled(yes);
     ui->webLocalFilesBox->setEnabled(yes);
+}
+
+void SettingsWindow::setSubtitleStyleOverride(bool on)
+{
+    WIDGET_LOOKUP(ui->subsAssoverride).setValue(on);
+    ui->subsAssoverride->setChecked(on);
+    emit option("sub-ass-override", on ? "force" : "scale");
+    emit subtitleStyleOverride(on);
+    emit settingsData(acceptedSettings.toVMap(), false);
+}
+
+void SettingsWindow::showSubtitleDefaultStylePage()
+{
+    int target = ui->pageStack->indexOf(ui->subsDefaultPage);
+    QAbstractItemModel *model = ui->pageTree->model();
+    for (int r = 0; r < model->rowCount(); r++) {
+        QModelIndex top = model->index(r, 0);
+        if (pageIndexForTreeItem(top) == target) {
+            ui->pageTree->setCurrentIndex(top);
+            return;
+        }
+        for (int c = 0; c < model->rowCount(top); c++) {
+            QModelIndex child = model->index(c, 0, top);
+            if (pageIndexForTreeItem(child) == target) {
+                ui->pageTree->setCurrentIndex(child);
+                return;
+            }
+        }
+    }
 }
 
 void SettingsWindow::setZoomPreset(int which)

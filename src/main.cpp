@@ -970,6 +970,14 @@ void Flow::setupFlowConnections()
             this, &Flow::mainwindow_takeImageAutomatically);
     connect(mainWindow, &MainWindow::takeThumbnails,
             this, &Flow::mainwindow_takeThumbnails);
+    connect(mainWindow, &MainWindow::subtitleStyleOverrideToggled,
+            settingsWindow, &SettingsWindow::setSubtitleStyleOverride);
+    connect(settingsWindow, &SettingsWindow::subtitleStyleOverride,
+            mainWindow, &MainWindow::setSubtitleStyleOverride);
+    connect(mainWindow, &MainWindow::subtitleDefaultStyleRequested, this, [this]() {
+        mainwindow_optionsOpenRequested();
+        settingsWindow->showSubtitleDefaultStylePage();
+    });
     connect(mainWindow, &MainWindow::optionsOpenRequested,
             this, &Flow::mainwindow_optionsOpenRequested);
     connect(mainWindow, &MainWindow::instanceShouldQuit,

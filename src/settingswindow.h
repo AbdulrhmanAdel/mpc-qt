@@ -81,6 +81,7 @@ private:
     int pageIndexForTreeItem(const QModelIndex &index) const;
 
 signals:
+    void subtitleStyleOverride(bool on);
     void settingsData(const QVariantMap &s, bool updateTranslation);
     void keyMapData(const QVariantMap &s);
     void mouseWindowedMap(const MouseStateMap &map);
@@ -217,6 +218,9 @@ public slots:
     void setFreestanding(bool freestanding);
 
     void setZoomPreset(int which);
+    // MPC-HC: "Override Default Style" toggle and "Default Style..." menu items
+    void setSubtitleStyleOverride(bool on);
+    void showSubtitleDefaultStylePage();
     void setHidePanels(bool hidden);
 
 private slots:
