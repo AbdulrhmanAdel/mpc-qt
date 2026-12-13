@@ -71,6 +71,7 @@ private:
     bool reloadRecents();
     void changeRecents(const std::function<void(QList<TrackInfo> &)> &change);
     void watchRecents();
+    bool playMostRecent();
     QByteArray makePayload() const;
     void showVersionInfo();
     QString pictureTemplate(Helpers::DisabledTrack tracks, Helpers::Subtitles subs) const;
@@ -157,6 +158,7 @@ private:
     QList<TrackInfo> recentFiles;
     QFileSystemWatcher *recentWatcher = nullptr;
     QTimer recentReloadTimer;
+    bool playedSomething = false;
     QList<TrackInfo> favoriteFiles;
     QList<TrackInfo> favoriteStreams;
 

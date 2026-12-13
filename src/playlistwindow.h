@@ -120,6 +120,8 @@ public slots:
 
     void playCurrentItem();
     bool playActiveItem();
+    // The items playActiveItem and playCurrentItem would play, in the shown playlist
+    void itemsToStart(QUuid &list, QUuid &activeItem, QUuid &currentItem);
     void selectNext();
     void selectPrevious();
 

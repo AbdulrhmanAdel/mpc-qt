@@ -407,6 +407,7 @@ void Flow::init() {
     settingsWindow->takeActions(mainWindow->editableActions());
     mainWindow->setRecentDocuments(recentFiles);
     watchRecents();
+    playbackManager->setIdleStartHandler([this]() { return playMostRecent(); });
     mainWindow->setFavoriteTracks(favoriteFiles, favoriteStreams);
     favoritesWindow->setFiles(favoriteFiles);
     favoritesWindow->setStreams(favoriteStreams);
@@ -655,8 +656,12 @@ void Flow::setupMainWindowConnections()
             mainWindow, &MainWindow::setMediaTitle);
 
     // mainwindow -> playlistwindow
+    // Play/Space with nothing playing (see playMostRecent)
     connect(mainWindow, &MainWindow::playCurrentItemRequested,
-            mainWindow->playlistWindow(), &PlaylistWindow::playCurrentItem);
+            this, [this]() {
+        if (!playMostRecent())
+            mainWindow->playlistWindow()->playCurrentItem();
+    });
     connect(mainWindow, &MainWindow::severalFilesOpenedForPlaylist,
             mainWindow->playlistWindow(), &PlaylistWindow::addToPlaylist);
     connect(mainWindow, &MainWindow::removeSelectedPlaylistItem,
@@ -1703,6 +1708,7 @@ void Flow::manager_aboutToStartPlayingFile()
 void Flow::manager_startedPlayingFile(QUrl url)
 {
     Logger::log(logModule, "manager_startedPlayingFile");
+    playedSomething = true;
     double position = 0;
     if (rememberFilePosition) {
         // Another player may have saved a newer position for this file
@@ -1981,6 +1987,41 @@ void Flow::watchRecents()
         if (!recentWatcher->files().contains(Storage::filePath(fileRecent)))
             recentReloadTimer.start();
     });
+}
+
+// Play pressed in a player that hasn't played anything yet: like MPC-HC, start
+// what was played last, even if that was in another window (only the first
+// player saves its playlist, so it may hold something older)
+bool Flow::playMostRecent()
+{
+    if (playedSomething || !rememberHistory)
+        return false;
+    reloadRecents();
+
+    QUuid list, activeItem, currentItem;
+    mainWindow->playlistWindow()->itemsToStart(list, activeItem, currentItem);
+    QList<QUuid> items;
+    QList<QUrl> itemUrls;
+    for (const QUuid &item : { activeItem, currentItem }) {
+        if (item.isNull())
+            continue;
+        items << item;
+        itemUrls << mainWindow->playlistWindow()->getUrlOf(list, item);
+    }
+
+    for (const TrackInfo &track : std::as_const(recentFiles)) {
+        // Deleted, or on a drive that isn't there now
+        if (track.url.isLocalFile() && !QFileInfo::exists(track.url.toLocalFile()))
+            continue;
+        // Already what Play starts: let it, so the playlist position is kept
+        if (items.contains(track.item) || itemUrls.contains(track.url))
+            return false;
+        TrackInfo mostRecent = track;   // the list changes once it opens
+        Logger::log(logModule, "playing the most recent file");
+        mainwindow_recentOpened(mostRecent);
+        return true;
+    }
+    return false;
 }
 
 void Flow::recentWatcher_changed()

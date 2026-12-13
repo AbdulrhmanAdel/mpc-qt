@@ -677,6 +677,14 @@ bool PlaylistWindow::playActiveItem()
     return true;
 }
 
+void PlaylistWindow::itemsToStart(QUuid &list, QUuid &activeItem, QUuid &currentItem)
+{
+    auto qdp = currentPlaylistWidget();
+    list = qdp->uuid();
+    activeItem = qdp->nowPlayingItem();
+    currentItem = qdp->currentItemUuid();
+}
+
 void PlaylistWindow::selectNext()
 {
     auto qdp = currentPlaylistWidget();

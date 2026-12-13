@@ -309,8 +309,15 @@ void PlaybackManager::playPlayer()
     }
 }
 
+void PlaybackManager::setIdleStartHandler(std::function<bool()> handler)
+{
+    idleStartHandler_ = handler;
+}
+
 void PlaybackManager::startPlayer()
 {
+    if (idleStartHandler_ && idleStartHandler_())
+        return;
     if (!playlistWindow_->playActiveItem())
         playlistWindow_->playCurrentItem();
 }

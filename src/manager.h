@@ -5,6 +5,7 @@
 // control of the mpv widget away from its host.
 
 
+#include <functional>
 #include <QObject>
 #include <QList>
 #include <QUrl>
@@ -67,6 +68,8 @@ public:
     bool isPaused();
     bool eofReached();
     void drawLogo();
+    // Asked when Play is pressed with nothing loaded; true if it started something
+    void setIdleStartHandler(std::function<bool()> handler);
 
 signals:
     void timeChanged(double time, double length);
@@ -247,6 +250,7 @@ private slots:
 private:
     MpvObject *mpvObject_ = nullptr;
     PlaylistWindow *playlistWindow_ = nullptr;
+    std::function<bool()> idleStartHandler_;
     QUrl  nowPlaying_;
     QUuid nowPlayingList;
     QUuid nowPlayingItem;
