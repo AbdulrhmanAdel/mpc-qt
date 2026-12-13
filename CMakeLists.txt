@@ -37,6 +37,7 @@ endif()
 find_package(Qt6 REQUIRED COMPONENTS Gui LinguistTools Network OpenGLWidgets Svg Widgets)
 message(STATUS "Qt version: ${Qt6Core_VERSION}")
 find_package(PkgConfig REQUIRED)
+find_package(ZLIB REQUIRED)
 find_package(Boost CONFIG QUIET)
 if (Boost_FOUND)
     message(STATUS "Boost: FOUND (${Boost_VERSION})")
@@ -165,6 +166,7 @@ target_link_libraries(mpc-qt PRIVATE
     Qt::OpenGLWidgets
     Qt::Svg
     Qt::Widgets
+    ZLIB::ZLIB
 )
 
 if(UNIX)

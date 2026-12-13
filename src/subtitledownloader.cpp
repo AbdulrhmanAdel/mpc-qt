@@ -1,5 +1,7 @@
 #include "subtitledownloader.h"
+#include "logger.h"
 #include "storage.h"
+#include "ziparchive.h"
 
 #include <QDialogButtonBox>
 #include <QDir>
@@ -15,6 +17,7 @@
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QCheckBox>
 #include <QPushButton>
 #include <QRegularExpression>
 #include <QStandardPaths>
@@ -25,8 +28,13 @@
 #include <algorithm>
 #include <utility>
 
+static constexpr char logModule[] = "subtitles";
 static constexpr char userAgent[] = "MPC HC v1.0";   // matches the OpenSubtitles consumer name
 static constexpr char apiKeyHelpUrl[] = "https://www.opensubtitles.com/consumers";
+static constexpr char subSourceApi[] = "https://api.subsource.net/api/v1";
+static constexpr char subSourceHelpUrl[] = "https://subsource.net/api-docs";
+static constexpr char subSourcePrefix[] = "ss";   // marks SubSource result keys
+static constexpr quint32 maxSubtitleSize = 8 * 1024 * 1024;
 
 // Baked in at build time from the fork's OPENSUBTITLES_API_KEY secret,
 // so nobody has to enter a key (like MPC-HC ships its own).
@@ -36,21 +44,8 @@ static constexpr char apiKeyHelpUrl[] = "https://www.opensubtitles.com/consumers
 static constexpr char builtinApiKey[] = MPCHC_OPENSUBTITLES_KEY;
 
 namespace {
-enum Column { ColLanguage, ColRelease, ColScore, ColDownloads, ColMatch, ColHearingImpaired, ColState };
-
-struct Result {
-    QString language;
-    QString release;
-    QString fileName;
-    QString movieName;     // feature_details/movie_name
-    int year = -1, season = -1, episode = -1;   // feature_details
-    int fileId = 0;
-    int downloads = 0;
-    bool hashMatch = false;
-    bool hearingImpaired = false;
-    int langRank = 0;      // position in the user's language list (ar,en -> ar first)
-    int score = 0;         // MPC-HC style match score against the video file name
-};
+enum Column { ColLanguage, ColProvider, ColRelease, ColScore, ColDownloads, ColMatch,
+              ColHearingImpaired, ColState };
 
 // ---------------------------------------------------------------------------
 // Port of MPC-HC's subtitle ranking (src/mpc-hc/SubtitlesProviders.cpp):
@@ -192,14 +187,67 @@ QString replyError(QNetworkReply *reply, const QByteArray &body)
     int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     return code ? QString("%1 (HTTP %2)").arg(msg).arg(code) : msg;
 }
+
+// For comparing titles: file names usually drop apostrophes ("Oceans" is "Ocean's")
+QString plainTitle(QString title)
+{
+    return normalizeTitle(title.remove('\'').remove(QChar(0x2019)));
 }
 
-QHash<QString, QSet<int>> SubtitleDownloadDialog::sessionLoaded;
+// SubSource takes language names, not codes
+QString subSourceLanguage(const QString &code)
+{
+    static const QHash<QString, QString> names {
+        { "ar", "arabic" }, { "en", "english" }, { "fa", "farsi_persian" },
+        { "fr", "french" }, { "de", "german" }, { "es", "spanish" }, { "it", "italian" },
+        { "pt", "portuguese" }, { "pt-pt", "portuguese" }, { "pt-br", "brazilian_portuguese" },
+        { "ru", "russian" }, { "tr", "turkish" }, { "nl", "dutch" }, { "sv", "swedish" },
+        { "no", "norwegian" }, { "da", "danish" }, { "fi", "finnish" }, { "is", "icelandic" },
+        { "pl", "polish" }, { "cs", "czech" }, { "sk", "slovak" }, { "sl", "slovenian" },
+        { "hu", "hungarian" }, { "ro", "romanian" }, { "bg", "bulgarian" }, { "el", "greek" },
+        { "hr", "croatian" }, { "sr", "serbian" }, { "bs", "bosnian" }, { "mk", "macedonian" },
+        { "sq", "albanian" }, { "uk", "ukrainian" }, { "be", "belarusian" },
+        { "et", "estonian" }, { "lv", "latvian" }, { "lt", "lithuanian" },
+        { "he", "hebrew" }, { "ku", "kurdish" }, { "ur", "urdu" }, { "hi", "hindi" },
+        { "bn", "bengali" }, { "ta", "tamil" }, { "te", "telugu" }, { "ml", "malayalam" },
+        { "id", "indonesian" }, { "ms", "malay" }, { "th", "thai" }, { "vi", "vietnamese" },
+        { "tl", "tagalog" }, { "ja", "japanese" }, { "ko", "korean" },
+        { "zh", "chinese_bg_code" }, { "zh-cn", "chinese_bg_code" }, { "zh-tw", "chinese_bg_code" },
+    };
+    return names.value(code);
+}
+
+// The subtitle to take out of a downloaded archive; for a season pack, the
+// one for this episode.  -1 if there is none.
+int pickSubtitle(const QList<ZipArchive::Entry> &files, const NameInfo &video)
+{
+    static const QRegularExpression subtitle("\\.(srt|ass|ssa|sub|vtt|smi)$",
+                                             QRegularExpression::CaseInsensitiveOption);
+    QList<int> candidates;
+    for (int i = 0; i < files.size(); i++)
+        if (subtitle.match(files.at(i).name).hasMatch())
+            candidates << i;
+    if (candidates.isEmpty())
+        return -1;
+    if (video.episode > 0) {
+        for (int i : std::as_const(candidates)) {
+            NameInfo n = parseName(files.at(i).name.section('/', -1));
+            if (n.episode == video.episode && (video.season < 0 || n.season == video.season))
+                return i;
+        }
+        if (candidates.size() > 1)
+            return -1;   // a pack without this episode
+    }
+    return candidates.first();
+}
+}
+
+QHash<QString, QSet<QString>> SubtitleDownloadDialog::sessionLoaded;
 
 SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *parent)
     : QDialog(parent), videoFile(videoFile)
 {
-    setWindowTitle(tr("Download Subtitles - OpenSubtitles.com"));
+    setWindowTitle(tr("Download Subtitles"));
     resize(860, 440);
 
     net = new QNetworkAccessManager(this);
@@ -222,11 +270,12 @@ SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *p
     results->setRootIsDecorated(false);
     results->setAlternatingRowColors(true);
     results->setUniformRowHeights(true);
-    results->setHeaderLabels({ tr("Language"), tr("Release"), tr("Score"), tr("Downloads"),
-                               tr("Hash match"), tr("HI"), tr("State") });
+    results->setHeaderLabels({ tr("Language"), tr("Provider"), tr("Release"), tr("Score"),
+                               tr("Downloads"), tr("Hash match"), tr("HI"), tr("State") });
     results->header()->setStretchLastSection(false);
     results->header()->setSectionResizeMode(ColRelease, QHeaderView::Stretch);
     results->header()->setSectionResizeMode(ColLanguage, QHeaderView::ResizeToContents);
+    results->header()->setSectionResizeMode(ColProvider, QHeaderView::ResizeToContents);
     results->header()->setSectionResizeMode(ColScore, QHeaderView::ResizeToContents);
     results->header()->setSectionResizeMode(ColDownloads, QHeaderView::ResizeToContents);
     results->header()->setSectionResizeMode(ColMatch, QHeaderView::ResizeToContents);
@@ -241,6 +290,8 @@ SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *p
     loadButton->setToolTip(tr("Download to a temporary folder and load it (double-click a row does the same)"));
     loadButton->setEnabled(false);
     loadButton->setDefault(true);
+    autoLoadCheck = new QCheckBox(tr("Load automatically"), this);
+    autoLoadCheck->setToolTip(tr("After searching, download and load the best match without pressing Load"));
     saveButton = new QPushButton(tr("Save beside video"), this);
     saveButton->setToolTip(tr("Save the selected subtitle next to the video so it loads automatically next time"));
     saveButton->setEnabled(false);
@@ -248,6 +299,7 @@ SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *p
 
     auto *bottom = new QHBoxLayout;
     bottom->addWidget(status, 1);
+    bottom->addWidget(autoLoadCheck);
     bottom->addWidget(accountButton);
     bottom->addWidget(loadButton);
     bottom->addWidget(saveButton);
@@ -272,7 +324,8 @@ SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *p
         saveButton->setEnabled(any);
     });
 
-    loadAccount();
+    loadAccount();   // also restores the "Load automatically" checkbox
+    connect(autoLoadCheck, &QCheckBox::toggled, this, [this]() { saveAccount(); });
     QString localPath = videoFile.toLocalFile();
     loadedIds = sessionLoaded.value(localPath);
     videoHash = movieHash(localPath);
@@ -280,9 +333,10 @@ SubtitleDownloadDialog::SubtitleDownloadDialog(const QUrl &videoFile, QWidget *p
     // names itself); the cleaned-up title is used as a fallback when nothing is found
     queryEdit->setText(QFileInfo(localPath).completeBaseName());
 
-    if (apiKey.isEmpty()) {
-        status->setText(tr("Set your free OpenSubtitles API key with <b>Account...</b> "
-                           "(<a href=\"%1\">get one here</a>)").arg(QLatin1String(apiKeyHelpUrl)));
+    if (apiKey.isEmpty() && subsourceKey.isEmpty()) {
+        status->setText(tr("Set a free <a href=\"%1\">OpenSubtitles</a> or <a href=\"%2\">SubSource</a> "
+                           "API key with <b>Account...</b>")
+                        .arg(QLatin1String(apiKeyHelpUrl), QLatin1String(subSourceHelpUrl)));
     } else {
         QTimer::singleShot(0, this, &SubtitleDownloadDialog::search);
     }
@@ -360,7 +414,9 @@ void SubtitleDownloadDialog::loadAccount()
         apiKey = QString::fromLatin1(builtinApiKey);
     username = obj.value("username").toString();
     password = obj.value("password").toString();
+    subsourceKey = obj.value("subsourceApiKey").toString();
     languagesEdit->setText(obj.value("languages").toString("ar,en"));
+    autoLoadCheck->setChecked(obj.value("autoLoad").toBool(false));
 }
 
 void SubtitleDownloadDialog::saveAccount()
@@ -370,7 +426,9 @@ void SubtitleDownloadDialog::saveAccount()
     obj["apiKey"] = apiKey == QLatin1String(builtinApiKey) ? QString() : apiKey;
     obj["username"] = username;
     obj["password"] = password;
+    obj["subsourceApiKey"] = subsourceKey;
     obj["languages"] = languagesEdit->text().trimmed();
+    obj["autoLoad"] = autoLoadCheck->isChecked();
     QDir().mkpath(QFileInfo(accountPath()).absolutePath());
     QFile f(accountPath());
     if (f.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
@@ -382,7 +440,7 @@ void SubtitleDownloadDialog::saveAccount()
 void SubtitleDownloadDialog::editAccount()
 {
     QDialog d(this);
-    d.setWindowTitle(tr("OpenSubtitles.com Account"));
+    d.setWindowTitle(tr("Subtitle Provider Accounts"));
     const bool builtin = apiKey == QLatin1String(builtinApiKey) && !apiKey.isEmpty();
     auto *keyEdit = new QLineEdit(builtin ? QString() : apiKey, &d);
     if (qstrlen(builtinApiKey) > 0)
@@ -391,18 +449,23 @@ void SubtitleDownloadDialog::editAccount()
     auto *passEdit = new QLineEdit(password, &d);
     passEdit->setEchoMode(QLineEdit::Password);
     keyEdit->setMinimumWidth(320);
-    auto *help = new QLabel(tr("Free API key: <a href=\"%1\">%1</a><br>"
+    auto *subSourceEdit = new QLineEdit(subsourceKey, &d);
+    auto *help = new QLabel(tr("Free OpenSubtitles API key: <a href=\"%1\">%1</a><br>"
                                "Username and password are optional, but logging in "
-                               "raises the daily download limit.").arg(QLatin1String(apiKeyHelpUrl)), &d);
+                               "raises the daily download limit.<br><br>"
+                               "SubSource API key: create it in your profile on subsource.net "
+                               "(<a href=\"%2\">API docs</a>).")
+                            .arg(QLatin1String(apiKeyHelpUrl), QLatin1String(subSourceHelpUrl)), &d);
     help->setOpenExternalLinks(true);
     help->setWordWrap(true);
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
     connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     auto *form = new QFormLayout(&d);
-    form->addRow(tr("API key:"), keyEdit);
-    form->addRow(tr("Username:"), userEdit);
-    form->addRow(tr("Password:"), passEdit);
+    form->addRow(tr("OpenSubtitles API key:"), keyEdit);
+    form->addRow(tr("OpenSubtitles username:"), userEdit);
+    form->addRow(tr("OpenSubtitles password:"), passEdit);
+    form->addRow(tr("SubSource API key:"), subSourceEdit);
     form->addRow(help);
     form->addRow(buttons);
     if (d.exec() != QDialog::Accepted)
@@ -412,10 +475,12 @@ void SubtitleDownloadDialog::editAccount()
         apiKey = QString::fromLatin1(builtinApiKey);
     username = userEdit->text().trimmed();
     password = passEdit->text();
+    subsourceKey = subSourceEdit->text().trimmed();
     token.clear();
     baseHost = "api.opensubtitles.com";
     saveAccount();
-    status->setText(apiKey.isEmpty() ? tr("No API key set.") : tr("Account saved."));
+    status->setText(apiKey.isEmpty() && subsourceKey.isEmpty() ? tr("No API key set.")
+                                                                : tr("Account saved."));
 }
 
 QNetworkRequest SubtitleDownloadDialog::makeRequest(const QUrl &url) const
@@ -436,7 +501,10 @@ void SubtitleDownloadDialog::setBusy(bool busy, const QString &message)
     bool any = !busy && !results->selectedItems().isEmpty();
     loadButton->setEnabled(any);
     saveButton->setEnabled(any);
-    status->setText(message.toHtmlEscaped());
+    if (!message.isEmpty())
+        Logger::log(logModule, message);
+    // What went wrong in the search stays visible under later messages
+    status->setText((busy ? message : (message + " " + searchNote).trimmed()).toHtmlEscaped());
     if (busy)
         setCursor(Qt::BusyCursor);
     else
@@ -472,23 +540,54 @@ void SubtitleDownloadDialog::login(std::function<void()> then)
 
 void SubtitleDownloadDialog::search()
 {
-    if (apiKey.isEmpty()) {
+    if (apiKey.isEmpty() && subsourceKey.isEmpty()) {
         editAccount();
-        if (apiKey.isEmpty())
+        if (apiKey.isEmpty() && subsourceKey.isEmpty())
             return;
     }
-    if (!username.isEmpty() && token.isEmpty()) {
+    if (!apiKey.isEmpty() && !username.isEmpty() && token.isEmpty()) {
         login([this]() { search(); });
         return;
     }
 
-    // The API wants lowercase, alphabetically ordered parameters
-    QStringList langs = languagesEdit->text().toLower()
+    langOrder = languagesEdit->text().toLower()
             .split(QRegularExpression("[ ,;]+"), Qt::SkipEmptyParts);
-    langs.removeDuplicates();
-    const QStringList langOrder = langs;   // the user's preference order
+    langOrder.removeDuplicates();
+    const QString query = queryEdit->text().trimmed().toLower();
+    if (langOrder.isEmpty() && videoHash.isEmpty() && query.isEmpty()) {
+        status->setText(tr("Nothing to search for."));
+        return;
+    }
+
+    saveAccount();
+    results->clear();
+    openSubtitlesFound.clear();
+    subSourceFound.clear();
+    searchErrors.clear();
+    searchNote.clear();
+    searchId++;
+    pendingRequests = 0;
+    setBusy(true, tr("Searching..."));
+
+    Logger::log(logModule, QString("search \"%1\", languages %2; OpenSubtitles %3, SubSource %4")
+                .arg(query, langOrder.join(','),
+                     apiKey.isEmpty() ? "off (no API key)" : "on",
+                     subsourceKey.isEmpty() ? "off (no API key)" : "on"));
+
+    // Counted up front, so one provider answering at once can't end the search
+    pendingRequests++;
+    if (!apiKey.isEmpty())
+        searchOpenSubtitles(query);
+    if (!subsourceKey.isEmpty() && !query.isEmpty())
+        searchSubSourceMovie(query);
+    requestDone();
+}
+
+void SubtitleDownloadDialog::searchOpenSubtitles(const QString &query)
+{
+    // The API wants lowercase, alphabetically ordered parameters
+    QStringList langs = langOrder;
     langs.sort();
-    QString query = queryEdit->text().trimmed().toLower();
 
     QUrlQuery q;
     if (!langs.isEmpty())
@@ -497,26 +596,22 @@ void SubtitleDownloadDialog::search()
         q.addQueryItem("moviehash", videoHash);
     if (!query.isEmpty())
         q.addQueryItem("query", query);
-    if (q.isEmpty()) {
-        status->setText(tr("Nothing to search for."));
-        return;
-    }
     QUrl url(QString("https://%1/api/v1/subtitles").arg(baseHost));
     url.setQuery(q.query(QUrl::FullyEncoded), QUrl::StrictMode);
 
-    saveAccount();
-    results->clear();
-    setBusy(true, tr("Searching..."));
+    pendingRequests++;
     QNetworkReply *reply = net->get(makeRequest(url));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, langOrder, query]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, query, id = searchId]() {
         reply->deleteLater();
+        if (id != searchId)
+            return;
         QByteArray data = reply->readAll();
         if (reply->error() != QNetworkReply::NoError) {
-            setBusy(false, tr("Search failed: %1").arg(replyError(reply, data)));
+            providerFailed("OpenSubtitles", replyError(reply, data));
+            requestDone();
             return;
         }
 
-        QList<Result> found;
         const QJsonArray items = QJsonDocument::fromJson(data).object().value("data").toArray();
         for (const QJsonValue &v : items) {
             QJsonObject a = v.toObject().value("attributes").toObject();
@@ -524,11 +619,15 @@ void SubtitleDownloadDialog::search()
             if (files.isEmpty())
                 continue;
             QJsonObject file = files.first().toObject();
-            Result r;
+            SubtitleResult r;
+            r.key = QString::number(file.value("file_id").toInt());
+            r.provider = "OpenSubtitles";
             r.language = a.value("language").toString();
             r.release = a.value("release").toString();
-            r.fileName = file.value("file_name").toString();
-            r.fileId = file.value("file_id").toInt();
+            QString fileName = file.value("file_name").toString();
+            if (r.release.isEmpty())
+                r.release = fileName;
+            r.fileNames << (fileName.isEmpty() ? r.release : fileName);
             r.downloads = a.value("download_count").toInt();
             r.hashMatch = a.value("moviehash_match").toBool();
             r.hearingImpaired = a.value("hearing_impaired").toBool();
@@ -537,65 +636,244 @@ void SubtitleDownloadDialog::search()
             r.year = feature.value("year").toInt(-1);
             r.season = feature.value("season_number").toInt(-1);
             r.episode = feature.value("episode_number").toInt(-1);
-            if (r.release.isEmpty())
-                r.release = r.fileName;
-            found << r;
+            openSubtitlesFound << r;
         }
-        if (found.isEmpty() && !fallbackTried) {
+        Logger::log(logModule, QString("OpenSubtitles: %1 result(s)").arg(openSubtitlesFound.size()));
+        if (openSubtitlesFound.isEmpty() && !fallbackTried) {
             // MPC-HC also retries when the file-name search finds nothing
             fallbackTried = true;
             QString clean = cleanQuery(QFileInfo(videoFile.toLocalFile()).completeBaseName());
             if (!clean.isEmpty() && clean.toLower() != query) {
                 queryEdit->setText(clean);
-                setBusy(false, QString());
-                search();
-                return;
+                searchOpenSubtitles(clean.toLower());
             }
         }
+        requestDone();
+    });
+}
 
-        // MPC-HC order: language priority, then non-hearing-impaired first, then
-        // its match score; equal entries keep the order OpenSubtitles returned
-        const NameInfo video = parseName(QFileInfo(videoFile.toLocalFile()).completeBaseName());
-        for (Result &r : found) {
-            int rank = langOrder.indexOf(r.language.toLower());
-            r.langRank = rank < 0 ? int(langOrder.size()) : rank;
-            NameInfo sub = parseName(r.fileName.isEmpty() ? r.release : r.fileName);
+QNetworkRequest SubtitleDownloadDialog::makeSubSourceRequest(const QString &path,
+                                                             const QUrlQuery &query) const
+{
+    QUrl url(QLatin1String(subSourceApi) + path);
+    if (!query.isEmpty())
+        url.setQuery(query);
+    QNetworkRequest req(url);
+    req.setRawHeader("X-API-Key", subsourceKey.toUtf8());
+    req.setRawHeader("User-Agent", userAgent);
+    return req;
+}
+
+// SubSource lists subtitles per title (a show has one per season), so find that first
+void SubtitleDownloadDialog::searchSubSourceMovie(const QString &query)
+{
+    const NameInfo wanted = parseName(query);
+    const QString title = wanted.title.isEmpty() ? query : plainTitle(wanted.title);
+
+    QUrlQuery q;
+    q.addQueryItem("searchType", "text");
+    q.addQueryItem("q", QString::fromLatin1(QUrl::toPercentEncoding(title)));
+    if (wanted.season > 0)
+        q.addQueryItem("season", QString::number(wanted.season));
+
+    pendingRequests++;
+    QNetworkReply *reply = net->get(makeSubSourceRequest("/movies/search", q));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, wanted, title, id = searchId]() {
+        reply->deleteLater();
+        if (id != searchId)
+            return;
+        QByteArray data = reply->readAll();
+        if (reply->error() != QNetworkReply::NoError) {
+            providerFailed("SubSource", replyError(reply, data));
+            requestDone();
+            return;
+        }
+
+        // Take the title that matches best; a wrong one would give wrong subtitles
+        int bestRank = 0, bestId = 0, bestYear = -1;
+        QString bestName;
+        const QJsonArray movies = QJsonDocument::fromJson(data).object().value("data").toArray();
+        for (const QJsonValue &v : movies) {
+            const QJsonObject m = v.toObject();
+            const int movieId = m.value("movieId").toVariant().toInt();
+            const int year = m.value("releaseYear").toVariant().toInt();
+            const int season = m.value("season").toVariant().toInt();
+            if (movieId <= 0 || (wanted.season > 0 && season > 0 && season != wanted.season))
+                continue;
+            const QString name = m.value("title").toString();
+            const QString found = plainTitle(name);
+            const QString other = plainTitle(m.value("alternateTitle").toString());
+            const bool sameTitle = found == title || other == title;
+            const bool sameYear = wanted.year > 0 && year == wanted.year;
+            const bool similar = !found.isEmpty() && (found.contains(title) || title.contains(found));
+            if (!sameTitle && !(sameYear && similar))
+                continue;
+            const int rank = 1 + (sameTitle ? 4 : 0) + (sameYear ? 2 : 0);
+            if (rank > bestRank) {
+                bestRank = rank;
+                bestId = movieId;
+                bestName = name;
+                bestYear = year > 0 ? year : -1;
+            }
+        }
+        Logger::log(logModule, QString("SubSource: %1 title(s) for \"%2\", picked %3")
+                    .arg(movies.size()).arg(title,
+                         bestId > 0 ? QString("\"%1\" (id %2)").arg(bestName).arg(bestId)
+                                    : QString("none")));
+        if (bestId > 0)
+            searchSubSource(bestId, bestName, bestYear);
+        requestDone();
+    });
+}
+
+void SubtitleDownloadDialog::searchSubSource(int movieId, const QString &movieName, int year)
+{
+    const NameInfo video = parseName(QFileInfo(videoFile.toLocalFile()).completeBaseName());
+
+    // One request per language; the API takes a single one
+    for (const QString &code : std::as_const(langOrder)) {
+        const QString language = subSourceLanguage(code);
+        if (language.isEmpty()) {
+            Logger::log(logModule, "SubSource: unknown language code " + code);
+            continue;
+        }
+        QUrlQuery q;
+        q.addQueryItem("movieId", QString::number(movieId));
+        q.addQueryItem("language", language);
+        q.addQueryItem("limit", "100");
+
+        pendingRequests++;
+        QNetworkReply *reply = net->get(makeSubSourceRequest("/subtitles", q));
+        connect(reply, &QNetworkReply::finished, this,
+                [this, reply, code, language, movieName, year, video, id = searchId]() {
+            reply->deleteLater();
+            if (id != searchId)
+                return;
+            QByteArray data = reply->readAll();
+            if (reply->error() != QNetworkReply::NoError) {
+                providerFailed("SubSource", replyError(reply, data));
+                requestDone();
+                return;
+            }
+
+            const QJsonArray items = QJsonDocument::fromJson(data).object().value("data").toArray();
+            for (const QJsonValue &v : items) {
+                const QJsonObject a = v.toObject();
+                const int subtitleId = a.value("subtitleId").toVariant().toInt();
+                if (subtitleId <= 0)
+                    continue;
+                SubtitleResult r;
+                // A show's list holds every episode of the season: drop the others
+                const QJsonArray releases = a.value("releaseInfo").toArray();
+                for (const QJsonValue &release : releases) {
+                    const QString name = release.toString().trimmed();
+                    const int episode = parseName(name).episode;
+                    if (!name.isEmpty()
+                            && (video.episode <= 0 || episode < 0 || episode == video.episode))
+                        r.fileNames << name;
+                }
+                if (r.fileNames.isEmpty() && !releases.isEmpty())
+                    continue;
+                r.key = QLatin1String(subSourcePrefix) + QString::number(subtitleId);
+                r.provider = "SubSource";
+                r.language = code;
+                r.release = r.fileNames.isEmpty() ? movieName : r.fileNames.first();
+                r.movieName = movieName;
+                r.year = year;
+                r.downloads = a.value("downloads").toVariant().toInt();
+                r.hearingImpaired = a.value("hearingImpaired").toBool();
+                subSourceFound << r;
+            }
+            Logger::log(logModule, QString("SubSource %1: %2 listed").arg(language).arg(items.size()));
+            requestDone();
+        });
+    }
+}
+
+void SubtitleDownloadDialog::providerFailed(const QString &provider, const QString &error)
+{
+    const QString message = provider + ": " + error;
+    Logger::log(logModule, message);
+    if (!searchErrors.contains(message))
+        searchErrors << message;
+}
+
+void SubtitleDownloadDialog::requestDone()
+{
+    if (--pendingRequests == 0)
+        showResults();
+}
+
+void SubtitleDownloadDialog::showResults()
+{
+    QList<SubtitleResult> found = openSubtitlesFound + subSourceFound;
+
+    // MPC-HC order: language priority, then non-hearing-impaired first, then
+    // its match score; equal entries keep the order the providers returned
+    const NameInfo video = parseName(QFileInfo(videoFile.toLocalFile()).completeBaseName());
+    for (SubtitleResult &r : found) {
+        int rank = langOrder.indexOf(r.language.toLower());
+        r.langRank = rank < 0 ? int(langOrder.size()) : rank;
+        const QStringList names = r.fileNames.isEmpty() ? QStringList(r.release) : r.fileNames;
+        bool first = true;
+        for (const QString &name : names) {
+            NameInfo sub = parseName(name);
             // feature details win over what the file name says (as in MPC-HC)
             if (r.year > 0) sub.year = r.year;
             if (r.season > 0) sub.season = r.season;
             if (r.episode > 0) sub.episode = r.episode;
-            r.score = mpcScore(video, sub, r.movieName);
+            const int score = mpcScore(video, sub, r.movieName);
+            if (first || score > r.score) {
+                r.score = score;
+                r.release = r.provider == "SubSource" ? name : r.release;
+            }
+            first = false;
         }
-        std::stable_sort(found.begin(), found.end(), [](const Result &x, const Result &y) {
-            if (x.langRank != y.langRank)
-                return x.langRank < y.langRank;
-            if (x.hearingImpaired != y.hearingImpaired)
-                return !x.hearingImpaired;
-            return x.score > y.score;
-        });
-
-        for (const Result &r : std::as_const(found)) {
-            auto *item = new QTreeWidgetItem(results);
-            item->setText(ColLanguage, r.language.toUpper());
-            item->setText(ColRelease, r.release);
-            item->setToolTip(ColRelease, r.fileName);
-            item->setText(ColScore, QString::number(r.score));
-            item->setTextAlignment(ColScore, Qt::AlignRight | Qt::AlignVCenter);
-            item->setToolTip(ColScore, tr("MPC-HC match score: title, year, season/episode, "
-                                          "resolution, source, codecs and release group"));
-            item->setText(ColDownloads, QString::number(r.downloads));
-            item->setTextAlignment(ColDownloads, Qt::AlignRight | Qt::AlignVCenter);
-            item->setText(ColMatch, r.hashMatch ? tr("Yes") : QString());
-            item->setText(ColHearingImpaired, r.hearingImpaired ? tr("Yes") : QString());
-            item->setData(0, Qt::UserRole, r.fileId);
-            item->setData(0, Qt::UserRole + 1, r.language);
-        }
-        restoreStates();
-        if (results->topLevelItemCount() > 0)
-            results->setCurrentItem(results->topLevelItem(0));
-        setBusy(false, found.isEmpty() ? tr("No subtitles found.")
-                                       : tr("%n subtitle(s) found.", "", int(found.size())));
+    }
+    std::stable_sort(found.begin(), found.end(),
+                     [](const SubtitleResult &x, const SubtitleResult &y) {
+        if (x.langRank != y.langRank)
+            return x.langRank < y.langRank;
+        if (x.hearingImpaired != y.hearingImpaired)
+            return !x.hearingImpaired;
+        return x.score > y.score;
     });
+
+    for (const SubtitleResult &r : std::as_const(found)) {
+        auto *item = new QTreeWidgetItem(results);
+        item->setText(ColLanguage, r.language.toUpper());
+        item->setText(ColProvider, r.provider);
+        item->setText(ColRelease, r.release);
+        item->setToolTip(ColRelease, r.fileNames.join('\n'));
+        item->setText(ColScore, QString::number(r.score));
+        item->setTextAlignment(ColScore, Qt::AlignRight | Qt::AlignVCenter);
+        item->setToolTip(ColScore, tr("MPC-HC match score: title, year, season/episode, "
+                                      "resolution, source, codecs and release group"));
+        item->setText(ColDownloads, QString::number(r.downloads));
+        item->setTextAlignment(ColDownloads, Qt::AlignRight | Qt::AlignVCenter);
+        item->setText(ColMatch, r.hashMatch ? tr("Yes") : QString());
+        item->setText(ColHearingImpaired, r.hearingImpaired ? tr("Yes") : QString());
+        item->setData(0, Qt::UserRole, r.key);
+        item->setData(0, Qt::UserRole + 1, r.language);
+    }
+    restoreStates();
+    if (results->topLevelItemCount() > 0)
+        results->setCurrentItem(results->topLevelItem(0));
+
+    const QString message = found.isEmpty() ? tr("No subtitles found.")
+                                            : tr("%n subtitle(s) found.", "", int(found.size()));
+    QStringList note = searchErrors;
+    if (subsourceKey.isEmpty())
+        note << tr("SubSource was skipped: add its key in Account...");
+    searchNote = note.join(' ');
+    setBusy(false, message);
+
+    // The list is sorted best match first and that row is already current
+    if (autoLoadCheck->isChecked() && results->currentItem()) {
+        QString bestKey = results->currentItem()->data(0, Qt::UserRole).toString();
+        if (!loadedIds.contains(bestKey))
+            loadSelected();
+    }
 }
 
 void SubtitleDownloadDialog::loadSelected()
@@ -603,11 +881,11 @@ void SubtitleDownloadDialog::loadSelected()
     QTreeWidgetItem *item = results->currentItem();
     if (!item)
         return;
-    int fileId = item->data(0, Qt::UserRole).toInt();
-    if (tempFiles.contains(fileId) && QFile::exists(tempFiles.value(fileId)))
-        loadTemp(fileId);
+    QString key = item->data(0, Qt::UserRole).toString();
+    if (tempFiles.contains(key) && QFile::exists(tempFiles.value(key)))
+        loadTemp(key);
     else
-        fetchSubtitle(fileId, item->data(0, Qt::UserRole + 1).toString(), Action::Load);
+        fetchSubtitle(key, item->data(0, Qt::UserRole + 1).toString(), Action::Load);
 }
 
 void SubtitleDownloadDialog::saveSelected()
@@ -615,12 +893,12 @@ void SubtitleDownloadDialog::saveSelected()
     QTreeWidgetItem *item = results->currentItem();
     if (!item)
         return;
-    int fileId = item->data(0, Qt::UserRole).toInt();
+    QString key = item->data(0, Qt::UserRole).toString();
     QString language = item->data(0, Qt::UserRole + 1).toString();
-    if (tempFiles.contains(fileId) && QFile::exists(tempFiles.value(fileId)))
-        saveBesideVideo(fileId, language);
+    if (tempFiles.contains(key) && QFile::exists(tempFiles.value(key)))
+        saveBesideVideo(key, language);
     else
-        fetchSubtitle(fileId, language, Action::Save);
+        fetchSubtitle(key, language, Action::Save);
 }
 
 QString SubtitleDownloadDialog::tempFolder() const
@@ -633,18 +911,16 @@ void SubtitleDownloadDialog::restoreStates()
     QFileInfo video(videoFile.toLocalFile());
     const QString base = video.completeBaseName() + ".";
 
-    // Temp copies are named <video>.<lang>.<file_id>.<ext>
+    // Temp copies are named <video>.<lang>.<key>.<ext>
     QDir temp(tempFolder());
     const QStringList tempNames = temp.entryList(QDir::Files);
-    QHash<int, QString> found;
+    QHash<QString, QString> found;
     for (const QString &name : tempNames) {
         if (!name.startsWith(base))
             continue;
         QStringList parts = name.mid(base.size()).split('.');
-        bool ok = false;
-        int id = parts.size() >= 3 ? parts.at(parts.size() - 2).toInt(&ok) : 0;
-        if (ok)
-            found.insert(id, temp.absoluteFilePath(name));
+        if (parts.size() >= 3)
+            found.insert(parts.at(parts.size() - 2), temp.absoluteFilePath(name));
     }
 
     // Copies saved next to the video (or in the fallback folder)
@@ -669,7 +945,7 @@ void SubtitleDownloadDialog::restoreStates()
     };
 
     for (int i = 0; i < results->topLevelItemCount(); i++) {
-        int id = results->topLevelItem(i)->data(0, Qt::UserRole).toInt();
+        QString id = results->topLevelItem(i)->data(0, Qt::UserRole).toString();
         if (!found.contains(id))
             continue;
         tempFiles.insert(id, found.value(id));
@@ -682,23 +958,33 @@ void SubtitleDownloadDialog::restoreStates()
     }
 }
 
-void SubtitleDownloadDialog::markRow(int fileId, const QString &state)
+void SubtitleDownloadDialog::markRow(const QString &key, const QString &state)
 {
     for (int i = 0; i < results->topLevelItemCount(); i++) {
         QTreeWidgetItem *item = results->topLevelItem(i);
-        if (item->data(0, Qt::UserRole).toInt() == fileId)
+        if (item->data(0, Qt::UserRole).toString() == key)
             item->setText(ColState, state);
     }
 }
 
-void SubtitleDownloadDialog::fetchSubtitle(int fileId, const QString &language, Action action)
+void SubtitleDownloadDialog::fetchSubtitle(const QString &key, const QString &language,
+                                           Action action)
+{
+    if (key.startsWith(QLatin1String(subSourcePrefix)))
+        fetchSubSource(key, language, action);
+    else
+        fetchOpenSubtitles(key, language, action);
+}
+
+void SubtitleDownloadDialog::fetchOpenSubtitles(const QString &key, const QString &language,
+                                                Action action)
 {
     setBusy(true, tr("Requesting download..."));
-    QJsonObject body { { "file_id", fileId } };
+    QJsonObject body { { "file_id", key.toInt() } };
     QNetworkReply *reply = net->post(
         makeRequest(QUrl(QString("https://%1/api/v1/download").arg(baseHost))),
         QJsonDocument(body).toJson(QJsonDocument::Compact));
-    connect(reply, &QNetworkReply::finished, this, [this, reply, fileId, language, action]() {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key, language, action]() {
         reply->deleteLater();
         QByteArray data = reply->readAll();
         if (reply->error() != QNetworkReply::NoError) {
@@ -719,35 +1005,16 @@ void SubtitleDownloadDialog::fetchSubtitle(int fileId, const QString &language, 
         req.setRawHeader("User-Agent", userAgent);
         QNetworkReply *file = net->get(req);
         connect(file, &QNetworkReply::finished, this,
-                [this, file, fileId, language, action, fileName, remaining]() {
+                [this, file, key, language, action, fileName, remaining]() {
             file->deleteLater();
             QByteArray subs = file->readAll();
             if (file->error() != QNetworkReply::NoError || subs.isEmpty()) {
                 setBusy(false, tr("Download failed: %1").arg(file->errorString()));
                 return;
             }
-            // Keep it in the temp folder; it only goes beside the video on Save
-            QString lang = language.isEmpty() ? QString("und") : language;
-            QString suffix = QFileInfo(fileName).suffix().toLower();
-            if (suffix.isEmpty())
-                suffix = "srt";
-            QDir().mkpath(tempFolder());
-            QString temp = QString("%1/%2.%3.%4.%5").arg(tempFolder(),
-                    QFileInfo(videoFile.toLocalFile()).completeBaseName(), lang)
-                    .arg(fileId).arg(suffix);
-            QFile f(temp);
-            if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate)
-                    || f.write(subs) != subs.size()) {
-                setBusy(false, tr("Could not write %1").arg(temp));
+            if (!storeTemp(key, language, QFileInfo(fileName).suffix(), subs))
                 return;
-            }
-            f.close();
-            tempFiles.insert(fileId, temp);
-
-            if (action == Action::Load)
-                loadTemp(fileId);
-            else
-                saveBesideVideo(fileId, language);
+            finishDownload(key, language, action);
             if (remaining >= 0)
                 status->setText(status->text() + " "
                                 + tr("(%1 downloads left today)").arg(remaining));
@@ -755,22 +1022,83 @@ void SubtitleDownloadDialog::fetchSubtitle(int fileId, const QString &language, 
     });
 }
 
-void SubtitleDownloadDialog::loadTemp(int fileId)
+// SubSource sends a zip archive
+void SubtitleDownloadDialog::fetchSubSource(const QString &key, const QString &language,
+                                            Action action)
 {
-    QString temp = tempFiles.value(fileId);
-    if (!loadedIds.contains(fileId)) {
-        emit subtitleDownloaded(QUrl::fromLocalFile(temp));
-        loadedIds.insert(fileId);
-        sessionLoaded[videoFile.toLocalFile()].insert(fileId);
+    setBusy(true, tr("Downloading..."));
+    const QString id = key.mid(int(qstrlen(subSourcePrefix)));
+    QNetworkReply *reply = net->get(makeSubSourceRequest(QString("/subtitles/%1/download").arg(id)));
+    connect(reply, &QNetworkReply::finished, this, [this, reply, key, language, action]() {
+        reply->deleteLater();
+        const QByteArray data = reply->readAll();
+        if (reply->error() != QNetworkReply::NoError) {
+            setBusy(false, tr("Download failed: %1").arg(replyError(reply, data)));
+            return;
+        }
+        const QList<ZipArchive::Entry> files = ZipArchive::entries(data);
+        const NameInfo video = parseName(QFileInfo(videoFile.toLocalFile()).completeBaseName());
+        const int index = pickSubtitle(files, video);
+        if (index < 0) {
+            setBusy(false, tr("Download failed: %1")
+                           .arg(tr("no matching subtitle in the downloaded archive")));
+            return;
+        }
+        const QByteArray subs = ZipArchive::extract(data, files.at(index), maxSubtitleSize);
+        if (subs.isEmpty()) {
+            setBusy(false, tr("Download failed: %1").arg(tr("could not unpack the archive")));
+            return;
+        }
+        if (storeTemp(key, language, QFileInfo(files.at(index).name).suffix(), subs))
+            finishDownload(key, language, action);
+    });
+}
+
+// Keep it in the temp folder; it only goes beside the video on Save
+bool SubtitleDownloadDialog::storeTemp(const QString &key, const QString &language,
+                                       QString suffix, const QByteArray &data)
+{
+    QString lang = language.isEmpty() ? QString("und") : language;
+    suffix = suffix.toLower();
+    if (suffix.isEmpty())
+        suffix = "srt";
+    QDir().mkpath(tempFolder());
+    QString temp = QString("%1/%2.%3.%4.%5").arg(tempFolder(),
+            QFileInfo(videoFile.toLocalFile()).completeBaseName(), lang, key, suffix);
+    QFile f(temp);
+    if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate) || f.write(data) != data.size()) {
+        setBusy(false, tr("Could not write %1").arg(temp));
+        return false;
     }
-    markRow(fileId, tr("Loaded"));
+    tempFiles.insert(key, temp);
+    return true;
+}
+
+void SubtitleDownloadDialog::finishDownload(const QString &key, const QString &language,
+                                            Action action)
+{
+    if (action == Action::Load)
+        loadTemp(key);
+    else
+        saveBesideVideo(key, language);
+}
+
+void SubtitleDownloadDialog::loadTemp(const QString &key)
+{
+    QString temp = tempFiles.value(key);
+    if (!loadedIds.contains(key)) {
+        emit subtitleDownloaded(QUrl::fromLocalFile(temp));
+        loadedIds.insert(key);
+        sessionLoaded[videoFile.toLocalFile()].insert(key);
+    }
+    markRow(key, tr("Loaded"));
     setBusy(false, tr("Loaded %1 (not saved; use Save beside video to keep it)")
                    .arg(QFileInfo(temp).fileName()));
 }
 
-void SubtitleDownloadDialog::saveBesideVideo(int fileId, const QString &language)
+void SubtitleDownloadDialog::saveBesideVideo(const QString &key, const QString &language)
 {
-    QFile tempFile(tempFiles.value(fileId));
+    QFile tempFile(tempFiles.value(key));
     if (!tempFile.open(QIODevice::ReadOnly)) {
         setBusy(false, tr("Could not read the downloaded subtitle."));
         return;
@@ -811,11 +1139,11 @@ void SubtitleDownloadDialog::saveBesideVideo(int fileId, const QString &language
         return;
     }
     // Saved without trying it first: load the saved copy now
-    if (!loadedIds.contains(fileId)) {
+    if (!loadedIds.contains(key)) {
         emit subtitleDownloaded(QUrl::fromLocalFile(path));
-        loadedIds.insert(fileId);
-        sessionLoaded[videoFile.toLocalFile()].insert(fileId);
+        loadedIds.insert(key);
+        sessionLoaded[videoFile.toLocalFile()].insert(key);
     }
-    markRow(fileId, tr("Saved"));
+    markRow(key, tr("Saved"));
     setBusy(false, tr("Saved %1").arg(QFileInfo(path).fileName()));
 }

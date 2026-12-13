@@ -29,6 +29,7 @@ set(SOURCES
     propertieswindow.cpp propertieswindow.h propertieswindow.ui
     settingswindow.cpp settingswindow.h settingswindow.ui
     subtitledownloader.cpp subtitledownloader.h
+    ziparchive.cpp ziparchive.h
     storage.cpp storage.h
     thumbnailerwindow.cpp thumbnailerwindow.h thumbnailerwindow.ui
     widgets/actioneditor.cpp widgets/actioneditor.h
