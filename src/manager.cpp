@@ -606,7 +606,7 @@ void PlaybackManager::selectNextSubtitle()
 {
     if (subtitleList.isEmpty())
         return;
-    int64_t nextSubs = subtitleTrackSelected + 1;
+    int64_t nextSubs = subtitleTrackActive + 1;
     if (nextSubs >= subtitleList.count())
         nextSubs = 0;
     setSubtitleTrack(nextSubs, true);
@@ -620,7 +620,7 @@ void PlaybackManager::selectPrevSubtitle()
 {
     if (subtitleList.isEmpty())
         return;
-    int64_t previousSubs = subtitleTrackSelected - 1;
+    int64_t previousSubs = subtitleTrackActive - 1;
     if (previousSubs < 0)
         previousSubs = subtitleList.count() - 1;
     setSubtitleTrack(previousSubs, true);
@@ -841,6 +841,12 @@ void PlaybackManager::selectDesiredTracks()
 
     if (audioId < 0)
         audioId = findTrackByLangPreference(audioLangPref, audioListData, false);
+    // The remembered track may not exist (yet): downloaded subtitles that were
+    // not saved are gone when the file is opened again.  Pick one automatically
+    // then, but keep the remembered number in case the track still shows up.
+    const bool subsMissing = subsId > 0 && !subtitleListData.contains(subsId);
+    if (subsMissing)
+        subsId = -1;
     if (subsId < 0) subsId = findSubIdByPreference();
     if (subsId < 0)
         subsId = findTrackByLangPreference(subtitleLangPref, subtitleListData, true);
@@ -849,7 +855,12 @@ void PlaybackManager::selectDesiredTracks()
     // Set detected tracks
     setVideoTrack(videoId, false);
     setAudioTrack(audioId, false);
-    setSubtitleTrack(subsId, false);
+    if (subsMissing) {
+        subtitleTrackActive = subsId;
+        updateSubtitleTrack();
+    } else {
+        setSubtitleTrack(subsId, false);
+    }
 }
 
 void PlaybackManager::updateSubtitleTrack()
