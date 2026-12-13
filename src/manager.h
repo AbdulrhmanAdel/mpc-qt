@@ -68,6 +68,9 @@ public:
     bool isPaused();
     bool eofReached();
     void drawLogo();
+    // What Move to Recycle Bin would take: the playing file, its playlist item
+    // and its subtitle files.  False if there's no local file playing.
+    bool recycleBinCandidates(QUrl &url, QUuid &item, QStringList &subtitles);
     // Asked when Play is pressed with nothing loaded; true if it started something
     void setIdleStartHandler(std::function<bool()> handler);
 
@@ -107,6 +110,7 @@ signals:
     void aboutToStartPlayingFile(QUrl url);
     void startedPlayingFile(QUrl url);
     void removePlaylistItemRequested(QUuid itemUuid);
+    void fileTrashed(QUrl url);
     void stoppedPlayingAtEof();
     void noMoreFilesToPlay();
     void videoFilter(QString filter, QString options, bool add);
@@ -146,6 +150,7 @@ public slots:
     bool playNext(bool forceFolderFallback, bool replaceMpvPlaylist = true);
     void playPrev(bool forceFolderFallback);
     void moveToRecycleBin();
+    void moveFilesToRecycleBin(const QUrl &url, const QUuid &item, const QStringList &subtitles);
     void closingPlaylist(QUuid playlist);
     void repeatThisFile();
     void deltaExtraPlaytimes(int delta);

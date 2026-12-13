@@ -93,6 +93,7 @@ private slots:
     void mainwindow_windowMoved();
     void mainwindow_recentOpened(const TrackInfo &track);
     void mainwindow_recentClear();
+    void mainwindow_moveToRecycleBin();
     void mainwindow_takeImage(Helpers::ScreenshotRender render);
     void mainwindow_takeImageAutomatically(Helpers::ScreenshotRender render);
     void mainwindow_takeThumbnails();

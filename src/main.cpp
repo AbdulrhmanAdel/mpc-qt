@@ -14,6 +14,9 @@
 #include <QCommandLineParser>
 #include <QStyleFactory>
 #include <QLockFile>
+#include <QLabel>
+#include <QMessageBox>
+#include <QScreen>
 #include <QThread>
 #ifdef HAVE_BOOST
 #include <boost/stacktrace.hpp>
@@ -408,6 +411,11 @@ void Flow::init() {
     mainWindow->setRecentDocuments(recentFiles);
     watchRecents();
     playbackManager->setIdleStartHandler([this]() { return playMostRecent(); });
+    connect(playbackManager, &PlaybackManager::fileTrashed, this, [this](QUrl url) {
+        changeRecents([&url](QList<TrackInfo> &recents) {
+            recents.removeIf([&url](const TrackInfo &t) { return t.url == url; });
+        });
+    });
     mainWindow->setFavoriteTracks(favoriteFiles, favoriteStreams);
     favoritesWindow->setFiles(favoriteFiles);
     favoritesWindow->setStreams(favoriteStreams);
@@ -625,7 +633,7 @@ void Flow::setupMainWindowConnections()
     connect(mainWindow, &MainWindow::fileNext,
             playbackManager, &PlaybackManager::playNext);
     connect(mainWindow, &MainWindow::moveToRecycleBin,
-            playbackManager, &PlaybackManager::moveToRecycleBin);
+            this, &Flow::mainwindow_moveToRecycleBin);
     connect(mainWindow, &MainWindow::chapterSelected,
             playbackManager, &PlaybackManager::navigateToChapter);
     connect(mainWindow, &MainWindow::timeSelected,
@@ -1550,6 +1558,55 @@ void Flow::mainwindow_recentOpened(const TrackInfo &track)
     }
     else
         playbackManager->openFile(track.url);
+}
+
+// Delete key / File menu: ask first, listing every file that would go
+void Flow::mainwindow_moveToRecycleBin()
+{
+    QUrl url;
+    QUuid item;
+    QStringList subtitles;
+    if (!playbackManager->recycleBinCandidates(url, item, subtitles))
+        return;
+
+    QFileInfo video(url.toLocalFile());
+    QStringList names;
+    for (const QString &path : QStringList({ video.absoluteFilePath() }) + subtitles) {
+        QFileInfo fi(path);
+        // Subtitles loaded from another folder are shown with their folder
+        names << (fi.absolutePath() == video.absolutePath()
+                  ? fi.fileName() : QDir::toNativeSeparators(path));
+    }
+
+    QMessageBox box(QMessageBox::Question, tr("Move to Trash"),
+                    subtitles.isEmpty() ? tr("Move this file to the trash?")
+                                        : tr("Move these files to the trash?"),
+                    QMessageBox::Yes | QMessageBox::No, mainWindow);
+    box.setTextFormat(Qt::PlainText);
+
+    // Bullets in line with "In <folder>:", and a long name that wraps stays
+    // under its own name (a table, as an HTML list always indents)
+    QString list;
+    for (const QString &name : std::as_const(names))
+        list += "<tr><td>\u2022&nbsp;</td><td>" + name.toHtmlEscaped() + "</td></tr>";
+    box.setInformativeText(tr("In %1:").arg(QDir::toNativeSeparators(video.absolutePath()).toHtmlEscaped())
+                           + "<table cellspacing=\"0\" cellpadding=\"0\" style=\"margin-top: 8px;\">"
+                           + list + "</table>");
+    if (auto label = box.findChild<QLabel *>("qt_msgbox_informativelabel")) {
+        label->setTextFormat(Qt::RichText);
+        // Wide enough for the names on one line, up to 60% of the screen
+        int widest = 0;
+        for (const QString &name : std::as_const(names))
+            widest = std::max(widest, label->fontMetrics().horizontalAdvance(name));
+        QScreen *screen = mainWindow->screen();
+        int most = screen ? screen->availableGeometry().width() * 6 / 10 : 800;
+        label->setMinimumWidth(std::min(widest + 30, most));
+    }
+    box.setDefaultButton(QMessageBox::Yes);
+    box.setEscapeButton(QMessageBox::No);
+    if (box.exec() != QMessageBox::Yes)
+        return;
+    playbackManager->moveFilesToRecycleBin(url, item, subtitles);
 }
 
 void Flow::mainwindow_recentClear()

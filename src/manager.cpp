@@ -1,3 +1,4 @@
+#include <QDir>
 #include <QRegularExpression>
 #include <QFile>
 #include <QFileInfo>
@@ -402,36 +403,133 @@ void PlaybackManager::playPrev(bool forceFolderFallback)
     }
 }
 
-void PlaybackManager::moveToRecycleBin()
+// The subtitle files that belong to a video: the ones loaded from files, and
+// the ones next to it named like it (Movie.srt, Movie.en.srt, Movie.idx...).
+// Leaves out any named after another video (mpv also auto-loads similar names):
+// Movie.Extended.srt belongs to Movie.Extended.mkv, not to Movie.mkv, and with
+// both Movie.mkv and Movie.mp4 around, Movie.srt is kept.
+static QStringList subtitleFilesOf(const QString &videoPath,
+                                   const QMap<int64_t, TrackData> &subtitleTracks)
 {
-    if (nowPlayingItem.isNull())
-        return;
+    QStringList found;
+    QFileInfo video(videoPath);
+    QString base = video.completeBaseName();
+    auto namedAfter = [](const QFileInfo &subtitle, const QString &videoBase) {
+        return subtitle.completeBaseName() == videoBase
+                || subtitle.fileName().startsWith(videoBase + ".");
+    };
+    auto claimedByAnotherVideo = [&](const QFileInfo &subtitle) {
+        bool ours = subtitle.absolutePath() == video.absolutePath() && namedAfter(subtitle, base);
+        const QFileInfoList files = subtitle.absoluteDir().entryInfoList(QDir::Files);
+        for (const QFileInfo &fi : files) {
+            if (fi.absoluteFilePath() == video.absoluteFilePath()
+                    || !Helpers::audioVideoFileExtensions.contains(fi.suffix().toLower()))
+                continue;
+            QString otherBase = fi.completeBaseName();
+            if (namedAfter(subtitle, otherBase) && (!ours || otherBase.size() >= base.size()))
+                return true;
+        }
+        return false;
+    };
+    auto add = [&](const QFileInfo &fi) {
+        QString path = fi.absoluteFilePath();
+        if (fi.isFile() && path != video.absoluteFilePath() && !found.contains(path)
+                && !claimedByAnotherVideo(fi))
+            found << path;
+    };
 
-    QUuid oldPlayingItem = nowPlayingItem;
-    QUrl currentFileUrl;
-    if (nowPlayingList.isNull())
-        currentFileUrl = nowPlaying_;
-    else
-        currentFileUrl = playlistWindow_->getUrlOf(nowPlayingList, nowPlayingItem);
-
-    if (currentFileUrl.isEmpty() || !currentFileUrl.isLocalFile())
-        return;
-
-    QString filePath = currentFileUrl.toLocalFile();
-    QFileInfo fileInfo(filePath);
-
-    bool hasNextFile = playNext(folderFallback);
-    emit removePlaylistItemRequested(oldPlayingItem);
-
-    if (fileInfo.exists()) {
-        QFile file(filePath);
-        if (file.moveToTrash())
-            mpvObject_->showMessage(tr("File moved to recycle bin: %1").arg(fileInfo.fileName()));
-        else
-            mpvObject_->showMessage(tr("Failed to move file to recycle bin: %1").arg(fileInfo.fileName()));
+    for (const TrackData &td : subtitleTracks) {
+        if (!td.isExternal || td.externalFilename.isEmpty())
+            continue;
+        QString path = td.externalFilename;
+        if (path.startsWith("file:"))
+            path = QUrl(path).toLocalFile();
+        if (QFileInfo(path).isAbsolute())   // not a stream
+            add(QFileInfo(path));
     }
 
-    if (!hasNextFile)
+    auto isSubtitle = [](const QFileInfo &fi) {
+        QString suffix = fi.suffix().toLower();
+        return suffix == "idx" || Helpers::subsExtensions.contains(suffix);
+    };
+    const QFileInfoList files = video.absoluteDir().entryInfoList(QDir::Files);
+    for (const QFileInfo &fi : files)
+        if (isSubtitle(fi) && namedAfter(fi, base))
+            add(fi);
+    return found;
+}
+
+bool PlaybackManager::recycleBinCandidates(QUrl &url, QUuid &item, QStringList &subtitles)
+{
+    if (nowPlayingItem.isNull())
+        return false;
+    item = nowPlayingItem;
+    if (nowPlayingList.isNull())
+        url = nowPlaying_;
+    else
+        url = playlistWindow_->getUrlOf(nowPlayingList, nowPlayingItem);
+    if (url.isEmpty() || !url.isLocalFile())
+        return false;
+    // Gathered now, while this file's subtitle tracks are loaded
+    subtitles = subtitleFilesOf(url.toLocalFile(), subtitleListData);
+    return true;
+}
+
+// Without asking: the MPC-HC web interface command
+void PlaybackManager::moveToRecycleBin()
+{
+    QUrl url;
+    QUuid item;
+    QStringList subtitles;
+    if (recycleBinCandidates(url, item, subtitles))
+        moveFilesToRecycleBin(url, item, subtitles);
+}
+
+// Moves the file (and the subtitles found with it) to the trash, and goes on
+// to the next file: the next one in the playlist, or in the folder when
+// playing a single file
+void PlaybackManager::moveFilesToRecycleBin(const QUrl &url, const QUuid &item,
+                                            const QStringList &subtitles)
+{
+    QString filePath = url.toLocalFile();
+    QFileInfo fileInfo(filePath);
+
+    // While the question was up, it may have moved on to another file by itself
+    bool stillPlaying = nowPlayingItem == item;
+    // Before moving it, as the folder's next file is found from this one
+    bool hasNextFile = stillPlaying && playNext(true);
+    emit removePlaylistItemRequested(item);
+
+    bool videoGone = !fileInfo.exists();
+    if (!videoGone) {
+        QFile file(filePath);
+        videoGone = file.moveToTrash();
+        if (!videoGone)
+            mpvObject_->showMessage(tr("Failed to move file to recycle bin: %1").arg(fileInfo.fileName()));
+    }
+    // Its subtitles go with it, but stay if the video couldn't be moved
+    if (videoGone) {
+        int subtitlesMoved = 0;
+        QStringList subtitlesFailed;
+        for (const QString &subtitle : subtitles) {
+            QFile file(subtitle);
+            if (!file.exists() || file.moveToTrash())
+                subtitlesMoved++;
+            else
+                subtitlesFailed << QFileInfo(subtitle).fileName();
+        }
+        if (!subtitlesFailed.isEmpty())
+            mpvObject_->showMessage(tr("Failed to move subtitle to recycle bin: %1")
+                                    .arg(subtitlesFailed.join(", ")));
+        else if (subtitlesMoved > 0)
+            mpvObject_->showMessage(tr("File and %n subtitle(s) moved to recycle bin: %1", "", subtitlesMoved)
+                                    .arg(fileInfo.fileName()));
+        else
+            mpvObject_->showMessage(tr("File moved to recycle bin: %1").arg(fileInfo.fileName()));
+        emit fileTrashed(url);
+    }
+
+    if (stillPlaying && !hasNextFile)
         stopPlayer();
 }
 
