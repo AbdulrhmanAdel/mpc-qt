@@ -19,6 +19,7 @@
 #include "platform/screensaver.h"
 #include "platform/windowmanager.h"
 
+class LauncherEntry;
 class MprisInstance;
 class QLockFile;
 class QThread;
@@ -59,6 +60,7 @@ private:
     void setupMpvObjectConnections();
     void setupFlowConnections();
     void setupMpris();
+    void setupLauncherEntry();
     void setupMpcHc();
     void updateRecentPosition(bool resetPosition);
     void updateRecents(QUrl url, QUuid listUuid, QUuid itemUuid, QString title, double length,
@@ -127,6 +129,7 @@ private:
     MpvServer *mpvServer = nullptr;
     MpcHcServer *mpcHcServer = nullptr;
     MprisInstance *mpris = nullptr;
+    LauncherEntry *launcherEntry = nullptr;
     ScreenSaver *screenSaver = nullptr;
     MainWindow *mainWindow = nullptr;
     PlaybackManager *playbackManager = nullptr;

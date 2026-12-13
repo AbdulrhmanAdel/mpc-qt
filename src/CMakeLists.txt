@@ -65,6 +65,7 @@ endif()
 
 if(UNIX)
     target_sources(mpc-qt PUBLIC
+        ipc/launcherentry.cpp ipc/launcherentry.h
         ipc/mpris.cpp ipc/mpris.h
         platform/devicemanager_unix.cpp platform/devicemanager_unix.h
     )

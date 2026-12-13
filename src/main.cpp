@@ -27,6 +27,7 @@
 #include "settingswindow.h"
 #include "mpvwidget.h"
 #include "propertieswindow.h"
+#include "ipc/launcherentry.h"
 #include "ipc/mpris.h"
 #include "platform/devicemanager.h"
 #include "platform/unify.h"
@@ -394,6 +395,7 @@ void Flow::init() {
     // Setup more ipc and wire them up if we're in the primary mode
     if (programMode == PrimaryMode) {
         setupMpris();
+        setupLauncherEntry();
         setupMpcHc();
         Logger::log(logModule, "completed setting up primary servers");
     }
@@ -1138,6 +1140,18 @@ void Flow::setupMpris()
             mainWindow->mpvObject(), &MpvObject::setTime);
 
     mpris->setProtocolList(mainWindow->mpvObject()->supportedProtocols());
+#endif
+}
+
+void Flow::setupLauncherEntry()
+{
+    // Playback progress on the taskbar/dock icon, like the Windows taskbar
+#ifdef QT_DBUS_LIB
+    launcherEntry = new LauncherEntry(this);
+    connect(playbackManager, &PlaybackManager::timeChanged,
+            launcherEntry, &LauncherEntry::manager_timeChanged);
+    connect(playbackManager, &PlaybackManager::stateChanged,
+            launcherEntry, &LauncherEntry::manager_stateChanged);
 #endif
 }
 
