@@ -1,5 +1,6 @@
 #ifndef MAIN_H
 #define MAIN_H
+#include <functional>
 #include <QHash>
 #include <QTimer>
 #include <QTranslator>
@@ -21,6 +22,7 @@
 
 class LauncherEntry;
 class MprisInstance;
+class QFileSystemWatcher;
 class QLockFile;
 class QThread;
 
@@ -65,6 +67,10 @@ private:
     void updateRecentPosition(bool resetPosition);
     void updateRecents(QUrl url, QUuid listUuid, QUuid itemUuid, QString title, double length,
                        double position, int64_t videoTrack, int64_t audioTrack, int64_t subtitleTrack);
+    bool sharesRecents() const;
+    bool reloadRecents();
+    void changeRecents(const std::function<void(QList<TrackInfo> &)> &change);
+    void watchRecents();
     QByteArray makePayload() const;
     void showVersionInfo();
     QString pictureTemplate(Helpers::DisabledTrack tracks, Helpers::Subtitles subs) const;
@@ -75,6 +81,7 @@ private:
 
 private slots:
     void self_windowsRestored();
+    void recentWatcher_changed();
     void fileOpenTimer_timeout();
     void loadPlaylistsBackup();
     void mainwindow_instanceShouldQuit();
@@ -148,6 +155,8 @@ private:
     QVariantMap settings;
     QVariantMap keyMap;
     QList<TrackInfo> recentFiles;
+    QFileSystemWatcher *recentWatcher = nullptr;
+    QTimer recentReloadTimer;
     QList<TrackInfo> favoriteFiles;
     QList<TrackInfo> favoriteStreams;
 

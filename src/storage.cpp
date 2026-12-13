@@ -71,6 +71,29 @@ QVariantList Storage::readVList(QString name)
     return vList;
 }
 
+bool Storage::tryReadVList(QString name, QVariantList &qvl)
+{
+    qvl.clear();
+    QFile file(filePath(name));
+    if (!file.exists())
+        return true;
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return false;
+    QJsonParseError error;
+    QJsonDocument doc = QJsonDocument::fromJson(file.readAll(), &error);
+    if (error.error != QJsonParseError::NoError || !doc.isArray())
+        return false;
+    qvl = doc.array().toVariantList();
+    return true;
+}
+
+QString Storage::filePath(QString name)
+{
+    if (configPath.isEmpty())
+        fetchConfigPath();
+    return QDir(configPath).absoluteFilePath(name + ".json");
+}
+
 QStringList Storage::readM3U(const QString &where)
 {
     QStringList items;

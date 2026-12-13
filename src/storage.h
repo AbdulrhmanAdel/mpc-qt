@@ -24,6 +24,10 @@ public:
 
     void writeVList(QString name, const QVariantList &qvl);
     QVariantList readVList(QString name);
+    // Like readVList, but false if the file exists and can't be parsed (such as
+    // while another player is writing it), so callers don't mistake it for empty
+    bool tryReadVList(QString name, QVariantList &qvl);
+    static QString filePath(QString name);
 
     QStringList readM3U(const QString &where);
     void writeM3U(const QString &where, QStringList items);

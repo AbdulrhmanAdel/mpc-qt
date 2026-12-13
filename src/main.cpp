@@ -4,6 +4,7 @@
 #include <QApplication>
 #include <QFileDialog>
 #include <QFileOpenEvent>
+#include <QFileSystemWatcher>
 #include <QDir>
 #include <QIcon>
 #include <QStandardPaths>
@@ -175,11 +176,14 @@ Flow::~Flow()
         mpcHcServer = nullptr;
     }
     if (mainWindow) {
+        // Every player saves where it stopped to the shared recent list, like
+        // MPC-HC on Windows does with several players open
+        if (programMode == PrimaryMode || programMode == FreestandingMode)
+            updateRecentPosition(false);
         // only write out the playlist if we're operating in the default mode
         // as the sole application.  Freestanding applications don't write any
         // settings, but they do inherit them.
         if (programMode == PrimaryMode) {
-            updateRecentPosition(false);
             settings = settingsWindow->settings();
             writeConfig();
             storage.writeVList(filePlaylists,
@@ -395,7 +399,6 @@ void Flow::init() {
     // Setup more ipc and wire them up if we're in the primary mode
     if (programMode == PrimaryMode) {
         setupMpris();
-        setupLauncherEntry();
         setupMpcHc();
         Logger::log(logModule, "completed setting up primary servers");
     }
@@ -403,6 +406,7 @@ void Flow::init() {
     // update player framework
     settingsWindow->takeActions(mainWindow->editableActions());
     mainWindow->setRecentDocuments(recentFiles);
+    watchRecents();
     mainWindow->setFavoriteTracks(favoriteFiles, favoriteStreams);
     favoritesWindow->setFiles(favoriteFiles);
     favoritesWindow->setStreams(favoriteStreams);
@@ -421,6 +425,11 @@ void Flow::init() {
     }
     // and notify settings window of our server
     settingsWindow->setServerName(server->fullServerName());
+
+    // Every player shows its progress on the taskbar icon, handing it over
+    // between them (see LauncherEntry)
+    if (programMode == PrimaryMode || programMode == FreestandingMode)
+        setupLauncherEntry();
 
     // Turn certain things off in freestanding mode
     mainWindow->setFreestanding(programMode == FreestandingMode);
@@ -527,7 +536,7 @@ void Flow::readConfig()
         QVariantMap favoriteMap = storage.readVMap(fileFavorites);
         favoriteFiles = TrackInfo::tracksFromVList(favoriteMap.value(keyFiles).toList());
         favoriteStreams = TrackInfo::tracksFromVList(favoriteMap.value(keyStreams).toList());
-        recentFiles = TrackInfo::tracksFromVList(storage.readVList(fileRecent));
+        reloadRecents();
     }
 }
 
@@ -543,7 +552,8 @@ void Flow::writeConfig(bool onlySettings)
         return;
 
     storage.writeVMap(fileKeys, keyMap);
-    storage.writeVList(fileRecent, recentToVList());
+    // recent.json isn't written here: changeRecents() saves every change as it
+    // happens, merged with what the other open players saved
     storage.writeVMap(fileFavorites, favoritesToVMap());
     storage.writeVMap(fileGeometryV2, windowsToVMap_v2());
 
@@ -1152,6 +1162,12 @@ void Flow::setupLauncherEntry()
             launcherEntry, &LauncherEntry::manager_timeChanged);
     connect(playbackManager, &PlaybackManager::stateChanged,
             launcherEntry, &LauncherEntry::manager_stateChanged);
+    // The player you switch to takes the taskbar progress, if it's playing
+    connect(qApp, &QGuiApplication::applicationStateChanged,
+            launcherEntry, [this](Qt::ApplicationState state) {
+        if (state == Qt::ApplicationActive)
+            launcherEntry->claim();
+    });
 #endif
 }
 
@@ -1533,8 +1549,7 @@ void Flow::mainwindow_recentOpened(const TrackInfo &track)
 
 void Flow::mainwindow_recentClear()
 {
-    recentFiles.clear();
-    mainWindow->setRecentDocuments(recentFiles);
+    changeRecents([](QList<TrackInfo> &recents) { recents.clear(); });
 }
 
 void Flow::mainwindow_takeImage(Helpers::ScreenshotRender render)
@@ -1690,6 +1705,8 @@ void Flow::manager_startedPlayingFile(QUrl url)
     Logger::log(logModule, "manager_startedPlayingFile");
     double position = 0;
     if (rememberFilePosition) {
+        // Another player may have saved a newer position for this file
+        reloadRecents();
         // Check if there's a position saved in recents for this file
         foreach (TrackInfo track, recentFiles) {
             if (track.url == url) {
@@ -1741,10 +1758,8 @@ void Flow::settingswindow_rememberHistory(bool yes, bool onlyVideos)
     // Remember our preference to the list of recent files
     this->rememberHistory = yes;
     this->rememberHistoryOnlyForVideos = onlyVideos;
-    if (!yes) {
-        recentFiles = QList<TrackInfo>();
-        mainWindow->setRecentDocuments(recentFiles);
-    }
+    if (!yes)
+        changeRecents([](QList<TrackInfo> &recents) { recents.clear(); });
 }
 
 void Flow::settingswindow_rememberFilePosition(bool yes)
@@ -1891,18 +1906,93 @@ void Flow::updateRecents(QUrl url, QUuid listUuid, QUuid itemUuid, QString title
     // Insert playing track as the most recent item
     TrackInfo track(url, listUuid, itemUuid, title, length, position,
                     videoTrack, audioTrack, subtitleTrack);
-    if (recentFiles.contains(track)) {
+    int limit = rememberFilePosition ? 1000 : 20;
+    changeRecents([&track, limit](QList<TrackInfo> &recents) {
         // Remove all prior mention of it
-        recentFiles.removeAll(track);
+        recents.removeAll(track);
+        recents.insert(0, track);
+        // Trim the recent file list
+        while (recents.size() > limit)
+            recents.removeLast();
+    });
+}
+
+// With "Open a new player each time", several players share recent.json, like
+// MPC-HC on Windows: each one saves its changes into the file as they happen
+// (merged with what the others saved) and reloads it when another one does.
+bool Flow::sharesRecents() const
+{
+    return !cliNoFiles
+            && (programMode == PrimaryMode || programMode == FreestandingMode);
+}
+
+// Read recent.json into recentFiles.  False (and recentFiles untouched) if it
+// can't be read right now, such as while another player is writing it.
+bool Flow::reloadRecents()
+{
+    if (cliNoFiles)
+        return false;
+    QVariantList list;
+    if (!storage.tryReadVList(fileRecent, list))
+        return false;
+    recentFiles = TrackInfo::tracksFromVList(list);
+    return true;
+}
+
+// Apply a change to the recent list on top of the latest saved one, then save it
+void Flow::changeRecents(const std::function<void(QList<TrackInfo> &)> &change)
+{
+    if (!sharesRecents()) {
+        change(recentFiles);
+    } else {
+        // Two players saving at the same moment would drop each other's entry
+        QLockFile lock(Storage::filePath(fileRecent) + ".lock");
+        lock.setStaleLockTime(10000);
+        if (!lock.tryLock(2000))
+            Logger::log(logModule, "recent list is locked by another player, saving anyway");
+        reloadRecents();
+        change(recentFiles);
+        storage.writeVList(fileRecent, recentToVList());
     }
-    recentFiles.insert(0, track);
-
-    // Trim the recent file list
-    while (recentFiles.size() > (rememberFilePosition ? 1000 : 20))
-        recentFiles.removeLast();
-
     // Notify (2022-03: the main window) that the recents have changed
-    mainWindow->setRecentDocuments(recentFiles);
+    if (mainWindow)
+        mainWindow->setRecentDocuments(recentFiles);
+}
+
+void Flow::watchRecents()
+{
+    if (!sharesRecents())
+        return;
+    // Wait for the other player to finish writing before reading it
+    recentReloadTimer.setSingleShot(true);
+    recentReloadTimer.setInterval(200);
+    connect(&recentReloadTimer, &QTimer::timeout,
+            this, &Flow::recentWatcher_changed);
+
+    // The folder too: the file may not exist yet, and is re-watched once it does
+    recentWatcher = new QFileSystemWatcher(this);
+    recentWatcher->addPath(Storage::fetchConfigPath());
+    recentWatcher->addPath(Storage::filePath(fileRecent));
+    connect(recentWatcher, &QFileSystemWatcher::fileChanged,
+            &recentReloadTimer, qOverload<>(&QTimer::start));
+    connect(recentWatcher, &QFileSystemWatcher::directoryChanged,
+            this, [this]() {
+        // Only needed until the file exists (ignores our own lock file coming and going)
+        if (!recentWatcher->files().contains(Storage::filePath(fileRecent)))
+            recentReloadTimer.start();
+    });
+}
+
+void Flow::recentWatcher_changed()
+{
+    QString path = Storage::filePath(fileRecent);
+    if (!recentWatcher->files().contains(path) && QFileInfo::exists(path))
+        recentWatcher->addPath(path);
+
+    // A half-written file fails to read; the end of that write triggers us again
+    QVariantList before = recentToVList();
+    if (reloadRecents() && recentToVList() != before)
+        mainWindow->setRecentDocuments(recentFiles);
 }
 
 void Flow::endProgram()
