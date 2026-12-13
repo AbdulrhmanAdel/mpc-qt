@@ -130,10 +130,8 @@ void PlaybackManager::setMpvObject(MpvObject *mpvObject, bool makeConnections)
                 this, &PlaybackManager::mpvw_playbackStarted);
         connect(mpvObject, &MpvObject::pausedChanged,
                 this, &PlaybackManager::mpvw_pausedChanged);
-        connect(mpvObject, &MpvObject::playbackSeeking,
-                this, &PlaybackManager::mpvw_playbackSeeking);
         connect(mpvObject, &MpvObject::playbackRestart,
-                this, &PlaybackManager::mpvw_playbackStarted);
+                this, &PlaybackManager::mpvw_playbackRestart);
         connect(mpvObject, &MpvObject::playbackIdling,
                 this, &PlaybackManager::mpvw_playbackIdling);
         connect(mpvObject, &MpvObject::playbackError,
@@ -1102,10 +1100,11 @@ void PlaybackManager::mpvw_playbackStarted()
     emit stateChanged(playbackState_, isPlaybackPaused);
 }
 
-void PlaybackManager::mpvw_playbackSeeking()
+void PlaybackManager::mpvw_playbackRestart()
 {
-    playbackState_ = PlaybackState::SeekingState;
-    emit stateChanged(playbackState_, isPlaybackPaused);
+    // mpv has finished (re)starting playback, after the file loaded or a seek
+    if (playbackState_ == LoadingState || playbackState_ == BufferingState)
+        mpvw_playbackStarted();
 }
 
 void PlaybackManager::mpvw_pausedChanged(bool yes)

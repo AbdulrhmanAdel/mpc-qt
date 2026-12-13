@@ -2323,9 +2323,6 @@ void MainWindow::setPlaybackState(PlaybackManager::PlaybackState state, bool isP
     case PlaybackManager::BufferingState:
         statusState = (tr("Buffering (%1%)").arg(bufferFillState));
         break;
-    case PlaybackManager::SeekingState:
-        statusState = (tr("Seeking"));
-        break;
     case PlaybackManager::WaitingState:
         statusState = (tr("Loading"));
         break;

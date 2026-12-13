@@ -886,7 +886,6 @@ void MpvObject::ctrl_unhandledMpvEvent(int eventLevel)
     case MPV_EVENT_SEEK: {
         if (debugMessages)
             Logger::log(logModule, "seek");
-        emit playbackSeeking();
         break;
     }
     case MPV_EVENT_PLAYBACK_RESTART: {
