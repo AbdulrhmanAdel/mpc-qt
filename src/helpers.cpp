@@ -1326,6 +1326,7 @@ QString Command::toString() const { return action->text(); }
 QVariantMap Command::toVMap() const
 {
     return QVariantMap({{"keys", keys.toString()},
+                        {"keys2", keys2.toString()},
                         {"fullscreen", mouseFullscreen.toVMap()},
                         {"windowed", mouseWindowed.toVMap()}});
 }
@@ -1333,6 +1334,9 @@ QVariantMap Command::toVMap() const
 void Command::fromVMap(const QVariantMap &map)
 {
     keys = map.value("keys").value<QKeySequence>();
+    // Files from before the second shortcut existed keep the default one
+    if (map.contains("keys2"))
+        keys2 = map.value("keys2").value<QKeySequence>();
     mouseFullscreen.fromVMap(map.value("fullscreen").value<QVariantMap>());
     mouseWindowed.fromVMap(map.value("windowed").value<QVariantMap>());
 }
@@ -1340,7 +1344,37 @@ void Command::fromVMap(const QVariantMap &map)
 void Command::fromAction(QAction *a)
 {
     action = a;
-    keys = a->shortcut();
+    const QList<QKeySequence> sequences = a->shortcuts();
+    keys = sequences.value(0);
+    keys2 = sequences.value(1);
+}
+
+QList<QKeySequence> Command::shortcuts() const
+{
+    QList<QKeySequence> sequences;
+    if (!keys.isEmpty())
+        sequences << keys;
+    if (!keys2.isEmpty())
+        sequences << keys2;
+    return sequences;
+}
+
+bool Command::usesKeys(const QKeySequence &sequence) const
+{
+    return sameKeys(keys, sequence) || sameKeys(keys2, sequence);
+}
+
+bool Command::sameKeys(const QKeySequence &a, const QKeySequence &b)
+{
+    // Enter only exists on the numpad (the main one is Return), so it is the
+    // same key with or without the keypad modifier
+    auto plainEnter = [](const QKeySequence &s) {
+        if (s.count() == 1 && s[0].key() == Qt::Key_Enter)
+            return QKeySequence(QKeyCombination(s[0].keyboardModifiers() & ~Qt::KeypadModifier,
+                                                Qt::Key_Enter));
+        return s;
+    };
+    return !a.isEmpty() && plainEnter(a) == plainEnter(b);
 }
 
 

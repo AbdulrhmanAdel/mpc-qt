@@ -20,11 +20,14 @@ class ActionEditor : public QTableView
 {
     Q_OBJECT
 public:
+    enum Column { ColumnCommand, ColumnKey, ColumnKey2, ColumnMouseWindowed, ColumnMouseFullscreen };
+
     explicit ActionEditor(QWidget *parent = nullptr);
 
     void setCommands(const QList<Command> &commands);
     Command getCommand(int index) const;
     bool setCommand(int index, const Command &c);
+    void showKeys(int index);
     void updateActions();
 
     QVariantMap toVMap() const;
@@ -73,7 +76,7 @@ private:
 class ShortcutDelegate : public QStyledItemDelegate {
     Q_OBJECT
 public:
-    explicit ShortcutDelegate(QObject *parent = nullptr);
+    explicit ShortcutDelegate(QObject *parent = nullptr, bool second = false);
     QWidget *createEditor(QWidget *parent, const QStyleOptionViewItem &option, const QModelIndex &index) const override;
     void setEditorData(QWidget *editor, const QModelIndex &index) const override;
     void setModelData(QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const override;
@@ -81,6 +84,7 @@ public:
 
 private:
     ActionEditor *owner = nullptr;
+    bool second = false;
 };
 
 

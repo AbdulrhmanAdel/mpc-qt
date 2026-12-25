@@ -204,6 +204,7 @@ public:
     // Components
     QAction *action = nullptr;
     QKeySequence keys;      // taken from the QAction in constructor
+    QKeySequence keys2;     // optional second shortcut, same source
     MouseState mouseFullscreen;
     MouseState mouseWindowed;
 
@@ -214,6 +215,11 @@ public:
 
     // Conversion functions
     void fromAction(QAction *a);
+
+    // Shortcut helpers
+    QList<QKeySequence> shortcuts() const;              // the non-empty ones
+    bool usesKeys(const QKeySequence &sequence) const;  // as either shortcut
+    static bool sameKeys(const QKeySequence &a, const QKeySequence &b);
 };
 
 

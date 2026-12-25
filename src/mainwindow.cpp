@@ -699,6 +699,10 @@ void MainWindow::setupMenu()
 
     ui->menuViewOntop->setDisabled(QGuiApplication::platformName() == "wayland");
 
+    // Both Enter keys toggle fullscreen: Enter is the numpad one, Return the main one
+    ui->actionViewFullscreen->setShortcuts({ ui->actionViewFullscreen->shortcut(),
+                                             QKeySequence(Qt::Key_Enter) });
+
     // Command-Q quits on a Mac.  Qt maps Ctrl to Command there, so Quick Open
     // gives up its Ctrl+Q to Exit.
     if (Platform::isMacOS) {
@@ -3344,7 +3348,7 @@ void MainWindow::on_actionViewOntopDefault_toggled(bool checked)
         return;
     onTopMode = OnTopDefault;
     updateOnTop();
-    ui->actionViewOntopAlways->setShortcut(ui->actionViewOntopDefault->shortcut());
+    ui->actionViewOntopAlways->setShortcuts(ui->actionViewOntopDefault->shortcuts());
     ui->actionViewOntopDefault->setShortcut(QKeySequence());
 }
 
@@ -3379,7 +3383,7 @@ void MainWindow::on_actionViewOntopAlways_toggled(bool checked)
         return;
     onTopMode = AlwaysOnTop;
     updateOnTop();
-    ui->actionViewOntopDefault->setShortcut(ui->actionViewOntopAlways->shortcut());
+    ui->actionViewOntopDefault->setShortcuts(ui->actionViewOntopAlways->shortcuts());
     ui->actionViewOntopAlways->setShortcut(QKeySequence());
 }
 
@@ -3841,9 +3845,12 @@ void MainWindow::on_actionPlaylistSearch_triggered()
     playlistWindow_->revealSearch();
     if (ui->actionPlaylistFinishSearching->shortcut().isEmpty()) {
         for (auto action : this->findChildren<QAction*>()) {
-            if (action->shortcut() == Qt::Key::Key_Escape) {
+            QList<QKeySequence> shortcuts = action->shortcuts();
+            if (shortcuts.contains(QKeySequence(Qt::Key::Key_Escape))) {
                 escShortcutActionBackup = action;
-                action->setShortcut(QKeySequence());
+                escShortcutsBackup = shortcuts;
+                shortcuts.removeAll(QKeySequence(Qt::Key::Key_Escape));
+                action->setShortcuts(shortcuts);
                 break;
             }
         }
@@ -3855,7 +3862,7 @@ void MainWindow::on_actionPlaylistFinishSearching_triggered()
 {
     ui->actionPlaylistFinishSearching->setShortcut(QKeySequence());
     if (escShortcutActionBackup) {
-        escShortcutActionBackup->setShortcut(Qt::Key::Key_Escape);
+        escShortcutActionBackup->setShortcuts(escShortcutsBackup);
         escShortcutActionBackup = nullptr;
     }
 }

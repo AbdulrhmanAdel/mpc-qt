@@ -55,6 +55,10 @@
         <translation>Key</translation>
     </message>
     <message>
+        <source>Second Key</source>
+        <translation>Second Key</translation>
+    </message>
+    <message>
         <source>Mouse Window</source>
         <translation>Mouse Window</translation>
     </message>

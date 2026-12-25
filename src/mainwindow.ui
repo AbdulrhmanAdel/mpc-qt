@@ -1328,9 +1328,6 @@
    <property name="text">
     <string>Save S&amp;ubtitle...</string>
    </property>
-   <property name="shortcut">
-    <string>Ctrl+S</string>
-   </property>
   </action>
   <action name="actionFileSubtitleDatabaseUpload">
    <property name="text">

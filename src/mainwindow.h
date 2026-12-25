@@ -539,6 +539,7 @@ private:
     QAction *actionSubsDefaultStyle = nullptr;
     QActionGroup* subtitleTracksGroup = nullptr;
     QAction * escShortcutActionBackup = nullptr;
+    QList<QKeySequence> escShortcutsBackup;
     QMenu *subsMenu = nullptr;
     QMenu *muteMenu = nullptr;
 

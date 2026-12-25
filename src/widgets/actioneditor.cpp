@@ -12,17 +12,16 @@ static constexpr char logModule[] =  "action";
 ActionEditor::ActionEditor(QWidget *parent) :
     QTableView(parent)
 {
-    model.setHorizontalHeaderLabels({tr("Command"), tr("Key"),
+    model.setHorizontalHeaderLabels({tr("Command"), tr("Key"), tr("Second Key"),
                                      tr("Mouse Window"),
                                      tr("Mouse Fullscreen")});
     setModel(&model);
-    setItemDelegateForColumn(1, new ShortcutDelegate(this));
-    setItemDelegateForColumn(2, new ButtonDelegate(this, false));
-    setItemDelegateForColumn(3, new ButtonDelegate(this, true));
-    setColumnWidth(0, sizeHintForColumn(0));
-    setColumnWidth(1, sizeHintForColumn(1));
-    setColumnWidth(2, sizeHintForColumn(2));
-    setColumnWidth(3, sizeHintForColumn(3));
+    setItemDelegateForColumn(ColumnKey, new ShortcutDelegate(this, false));
+    setItemDelegateForColumn(ColumnKey2, new ShortcutDelegate(this, true));
+    setItemDelegateForColumn(ColumnMouseWindowed, new ButtonDelegate(this, false));
+    setItemDelegateForColumn(ColumnMouseFullscreen, new ButtonDelegate(this, true));
+    for (int i = 0; i < model.columnCount(); ++i)
+        setColumnWidth(i, sizeHintForColumn(i));
     setEditTriggers(QAbstractItemView::AllEditTriggers);
 }
 
@@ -67,7 +66,8 @@ void ActionEditor::setCommands(const QList<Command> &commands)
         QString actionDescription = getDescriptiveName(commands[i].action);
         QList<QStandardItem*> items = {
             new QStandardItem(actionDescription),
-            new QStandardItem(commands[i].action->shortcut().toString(QKeySequence::NativeText)),
+            new QStandardItem(commands[i].keys.toString(QKeySequence::NativeText)),
+            new QStandardItem(commands[i].keys2.toString(QKeySequence::NativeText)),
             new QStandardItem(commands[i].mouseWindowed.toString()),
             new QStandardItem(commands[i].mouseFullscreen.toString()),
         };
@@ -179,22 +179,27 @@ bool ActionEditor::setCommand(int index, const Command &c)
         if (!!other.mouseFullscreen && other.mouseFullscreen == c.mouseFullscreen) {
             replace = replace && shouldReplace(c.mouseFullscreen.toString(), getDescriptiveName(other.action), getDescriptiveName(c.action));
             if (replace) {
-                model.setData(model.index(i, 3), "None");
+                model.setData(model.index(i, ColumnMouseFullscreen), "None");
                 other.mouseFullscreen = MouseState();
             }
         }
         if (!!other.mouseWindowed && other.mouseWindowed == c.mouseWindowed) {
             replace = replace && shouldReplace(c.mouseWindowed.toString(), getDescriptiveName(other.action), getDescriptiveName(c.action));
             if (replace) {
-                model.setData(model.index(i, 2), "None");
+                model.setData(model.index(i, ColumnMouseWindowed), "None");
                 other.mouseWindowed = MouseState();
             }
         }
-        if (!other.keys.isEmpty() && other.keys.matches(c.keys) == QKeySequence::ExactMatch) {
-            replace = replace && shouldReplace(c.keys.toString(), getDescriptiveName(other.action), getDescriptiveName(c.action));
+        for (const QKeySequence &keys : c.shortcuts()) {
+            if (!other.usesKeys(keys))
+                continue;
+            replace = replace && shouldReplace(keys.toString(QKeySequence::NativeText), getDescriptiveName(other.action), getDescriptiveName(c.action));
             if (replace) {
-                model.setData(model.index(i, 1), "");
-                other.keys = QKeySequence();
+                if (Command::sameKeys(other.keys, keys))
+                    other.keys = QKeySequence();
+                if (Command::sameKeys(other.keys2, keys))
+                    other.keys2 = QKeySequence();
+                showKeys(i);
             }
         }
     }
@@ -203,11 +208,18 @@ bool ActionEditor::setCommand(int index, const Command &c)
     return replace;
 }
 
+void ActionEditor::showKeys(int index)
+{
+    const Command &c = commands.at(index);
+    model.setData(model.index(index, ColumnKey), c.keys.toString(QKeySequence::NativeText));
+    model.setData(model.index(index, ColumnKey2), c.keys2.toString(QKeySequence::NativeText));
+}
+
 void ActionEditor::updateActions()
 {
     MouseStateMap fullscreen, windowed;
     for (const Command &c : std::as_const(commands)) {
-        c.action->setShortcut(c.keys);
+        c.action->setShortcuts(c.shortcuts());
         if (!!c.mouseFullscreen)
             fullscreen[c.mouseFullscreen] = c.action;
         if (!!c.mouseWindowed)
@@ -237,11 +249,24 @@ void ActionEditor::fromVMap(const QVariantMap &map)
         c.fromVMap(it.value().toMap());
         commands[index] = c;
     }
+    // A default second key must not take a key the saved map gave to another command
+    for (int i = 0; i < commands.count(); i++) {
+        const QString name = commands[i].action->objectName();
+        if (!map.contains(name) || map.value(name).toMap().contains("keys2"))
+            continue;
+        for (int j = 0; j < commands.count(); j++) {
+            if (Command::sameKeys(commands[j].keys, commands[i].keys2)
+                || (j != i && Command::sameKeys(commands[j].keys2, commands[i].keys2))) {
+                commands[i].keys2 = QKeySequence();
+                break;
+            }
+        }
+    }
     setCommands(commands);
 }
 
-ShortcutDelegate::ShortcutDelegate(QObject *parent)
-    : QStyledItemDelegate(parent), owner(static_cast<ActionEditor*>(parent))
+ShortcutDelegate::ShortcutDelegate(QObject *parent, bool second)
+    : QStyledItemDelegate(parent), owner(static_cast<ActionEditor*>(parent)), second(second)
 {
 
 }
@@ -251,8 +276,12 @@ QWidget *ShortcutDelegate::createEditor(QWidget *parent, const QStyleOptionViewI
     Q_UNUSED(option)
     Q_UNUSED(index)
     ShortcutWidget *editor = new ShortcutWidget(parent);
+    auto *delegate = const_cast<ShortcutDelegate*>(this);
     connect(editor, &ShortcutWidget::finishedEditing,
-            this, &ShortcutDelegate::commitData);
+            delegate, [delegate](ShortcutWidget *finished) {
+        emit delegate->commitData(finished);
+        emit delegate->closeEditor(finished);   // or the same cell can't be edited again
+    });
 
     return editor;
 }
@@ -260,18 +289,27 @@ QWidget *ShortcutDelegate::createEditor(QWidget *parent, const QStyleOptionViewI
 void ShortcutDelegate::setEditorData(QWidget *editor, const QModelIndex &index) const
 {
     ShortcutWidget *keyEditor = static_cast<ShortcutWidget*>(editor);
-    keyEditor->setKeySequence(QKeySequence(index.data(Qt::EditRole).toString()));
+    const Command c = owner->getCommand(index.row());
+    keyEditor->setKeySequence(second ? c.keys2 : c.keys);
 }
 
 void ShortcutDelegate::setModelData(QWidget *editor, QAbstractItemModel *model, const QModelIndex &index) const
 {
+    Q_UNUSED(model)
     ShortcutWidget *keyEditor = static_cast<ShortcutWidget*>(editor);
+    // Take the focus back first: closing a focused editor moves on to the next
+    // cell, which would start recording the second key right after the first
+    owner->setFocus();
     editor->close();
-    QKeySequence seq = keyEditor->keySequence();
+    const QKeySequence seq = keyEditor->keySequence();
     Command c = owner->getCommand(index.row());
-    c.keys = seq;
+    QKeySequence &edited = second ? c.keys2 : c.keys;
+    QKeySequence &sibling = second ? c.keys : c.keys2;
+    edited = seq;
+    if (Command::sameKeys(sibling, seq))    // moved from the other column
+        sibling = QKeySequence();
     if (owner->setCommand(index.row(), c))
-        model->setData(index, keyEditor->keySequence());
+        owner->showKeys(index.row());
 }
 
 void ShortcutDelegate::updateEditorGeometry(QWidget *editor, const QStyleOptionViewItem &option, const QModelIndex &index) const
